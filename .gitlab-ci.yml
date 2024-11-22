@@ -11,19 +11,21 @@ variables:
   DOCKER_DRIVER: overlay2
   DOCKER_REGISTRY: registry.gitlab.com
   BASEIMAGE: registry.gitlab.com/koha-community/docker/koha-docker
-  CACHE_VERSION: latest
-  KOHA_VERSION: "23.05"
-
-before_script:
-  - echo "$PATOKEN" | docker login $DOCKER_REGISTRY --username $PAUSER --password-stdin
 
 build:
   stage: build
   script:
-    - docker pull $BASEIMAGE:$CACHE_VERSION || true
-    - docker build --build-arg KOHA_VERSION=$KOHA_VERSION --cache-from $BASEIMAGE:$CACHE_VERSION -t $BASEIMAGE:$CI_COMMIT_TAG .
-    - docker tag $BASEIMAGE:$CI_COMMIT_TAG $BASEIMAGE:$CACHE_VERSION
+    - export KOHA_VERSION=$(echo "$CI_COMMIT_TAG" | awk -F'[v.-]' '{print $2 "." $3}')
+    - docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t $BASEIMAGE:$CI_COMMIT_TAG .
+    - docker tag $BASEIMAGE:$CI_COMMIT_TAG $BASEIMAGE:$KOHA_VERSION
+    - echo "$PATOKEN" | docker login $DOCKER_REGISTRY --username $PAUSER --password-stdin
     - docker push $BASEIMAGE:$CI_COMMIT_TAG
-    - docker push $BASEIMAGE:$CACHE_VERSION
+    - docker push $BASEIMAGE:$KOHA_VERSION
+    - echo "REGISTRY_USER $REGISTRY_USER"
+    - echo "$REGISTRY_PASSWORD" | docker login -u "$REGISTRY_USER" --password-stdin
+    - docker tag $BASEIMAGE:$CI_COMMIT_TAG koha/base:$KOHA_VERSION
+    - docker tag $BASEIMAGE:$CI_COMMIT_TAG koha/base:$CI_COMMIT_TAG
+    - docker push koha/base:$KOHA_VERSION
+    - docker push koha/base:$CI_COMMIT_TAG
   only:
     - tags
