@@ -1,26 +1,30 @@
 FROM debian:bookworm
 
 ARG KOHA_COMMON_DEB_URL
-ARG KOHA_VERSION=23.05
+ARG KOHA_VERSION=24.05
 ARG PKG_URL=https://debian.koha-community.org/koha
 
-LABEL maintainer="agustinmoyano@theke.io"
+LABEL maintainer="tomascohen@theke.io"
 
 RUN    apt update \
     && apt install -y \
-            wget \
-            supervisor \
             apache2 \
-            gnupg2 \
             apt-transport-https \
+            ca-certificates \
+            curl \
+            gnupg2 \
+            supervisor \
     && rm -rf /var/cache/apt/archives/* \
     && rm -rf /var/lib/apt/lists/*
 
 RUN if [ "${PKG_URL}" = "https://debian.koha-community.org/koha" ]; then \
-        wget -q -O- https://debian.koha-community.org/koha/gpg.asc | apt-key add -; \
-    fi
-
-RUN echo "deb ${PKG_URL} ${KOHA_VERSION} main" | tee /etc/apt/sources.list.d/koha.list
+        mkdir -p --mode=0755 /etc/apt/keyrings ; \
+        curl -fsSL https://debian.koha-community.org/koha/gpg.asc \
+             -o /etc/apt/keyrings/koha.asc; \
+        echo "deb [signed-by=/etc/apt/keyrings/koha.asc] ${PKG_URL} ${KOHA_VERSION} main" | tee /etc/apt/sources.list.d/koha.list \
+    ; else \
+        echo "deb ${PKG_URL} ${KOHA_VERSION} main" | tee /etc/apt/sources.list.d/koha.list \
+    ; fi
 
 # Install Koha
 RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
@@ -30,7 +34,7 @@ RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
          && rm -rf /var/lib/apt/lists/* \
     ; else \
         apt update \
-         && apt install -y koha-common libreadonly-xs-perl\
+         && apt install -y koha-common \
          && wget ${KOHA_COMMON_DEB_URL} \
          && dpkg -i koha-common*.deb \
          && rm -f koha-common*.deb \
