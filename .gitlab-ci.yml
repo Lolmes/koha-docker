@@ -19,10 +19,9 @@ build:
   stage: build
   script:
     - export KOHA_VERSION=$(echo "$CI_COMMIT_TAG" | awk -F'[v.-]' '{print $2 "." $3}')
-    - docker pull $BASEIMAGE:$CACHE_VERSION || true
     - docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t $BASEIMAGE:$CI_COMMIT_TAG .
-    - docker tag $BASEIMAGE:$CI_COMMIT_TAG $BASEIMAGE:$CACHE_VERSION
+    - docker tag $BASEIMAGE:$CI_COMMIT_TAG $BASEIMAGE:$KOHA_VERSION
     - docker push $BASEIMAGE:$CI_COMMIT_TAG
-    - docker push $BASEIMAGE:$CACHE_VERSION
+    - docker push $BASEIMAGE:$KOHA_VERSION
   only:
     - tags
