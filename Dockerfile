@@ -28,6 +28,9 @@ RUN if [ "${PKG_URL}" = "https://debian.koha-community.org/koha" ]; then \
 # Install Koha
 RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
         if [ -d "debs" ]; then \
+            echo "[INFO] === Installing from debs/" ; \
+            ls debs/ ; \
+            echo "[INFO] === ^^^ ===" ; \
             apt update \
               && apt install -y \
                 debs/koha-perldeps*.deb \
@@ -35,10 +38,12 @@ RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
                 debs/koha-l10n*.deb \
                 debs/koha-common*.deb \
         ; else \
+            echo "[INFO] === Installing from the Debian repo" ; \
             apt update \
-            && apt install -y koha-common \
+              && apt install -y koha-common \
         ; fi \
     ; else \
+        echo "[INFO] === Installing from the Debian repo and overwriting with ${KOHA_COMMON_DEB_URL}" ; \
         apt update \
          && apt install -y koha-common \
          && wget ${KOHA_COMMON_DEB_URL} \
