@@ -8,7 +8,6 @@ LABEL maintainer="tomascohen@theke.io"
 
 RUN    apt update \
     && apt install -y \
-            apache2 \
             apt-transport-https \
             ca-certificates \
             curl \
@@ -28,19 +27,26 @@ RUN if [ "${PKG_URL}" = "https://debian.koha-community.org/koha" ]; then \
 
 # Install Koha
 RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
-        apt update \
-         && apt install -y koha-common \
-         && rm -rf /var/cache/apt/archives/* \
-         && rm -rf /var/lib/apt/lists/* \
+        if [ -d "debs" ]; then \
+            apt update \
+              && apt install -y \
+                debs/koha-perldeps*.deb \
+                debs/koha-deps*.deb \
+                debs/koha-l10n*.deb \
+                debs/koha-common*.deb \
+        ; else \
+            apt update \
+            && apt install -y koha-common \
+        ; fi \
     ; else \
         apt update \
          && apt install -y koha-common \
          && wget ${KOHA_COMMON_DEB_URL} \
          && dpkg -i koha-common*.deb \
-         && rm -f koha-common*.deb \
-         && rm -rf /var/cache/apt/archives/* \
-         && rm -rf /var/lib/apt/lists/* \
-    ; fi
+    ; fi \
+    ; rm -f koha-common*.deb \
+      && rm -rf /var/cache/apt/archives/* \
+      && rm -rf /var/lib/apt/lists/*
 
 RUN a2enmod rewrite \
             headers \
