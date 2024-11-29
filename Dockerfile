@@ -8,6 +8,8 @@ LABEL maintainer="tomascohen@theke.io"
 
 RUN    apt update \
     && apt install -y \
+            apache2 \
+            apache2-mpm-itk \
             apt-transport-https \
             ca-certificates \
             curl \
@@ -26,6 +28,8 @@ RUN if [ "${PKG_URL}" = "https://debian.koha-community.org/koha" ]; then \
     ; fi
 
 # Install Koha
+RUN ls
+RUN ls debs
 RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
         if [ -d "debs" ]; then \
             echo "[INFO] === Installing from debs/" ; \
@@ -33,10 +37,7 @@ RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
             echo "[INFO] === ^^^ ===" ; \
             apt update \
               && apt install -y \
-                debs/koha-perldeps*.deb \
-                debs/koha-deps*.deb \
-                debs/koha-l10n*.deb \
-                debs/koha-common*.deb \
+                debs/*.deb \
         ; else \
             echo "[INFO] === Installing from the Debian repo" ; \
             apt update \
@@ -48,8 +49,8 @@ RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
          && apt install -y koha-common \
          && wget ${KOHA_COMMON_DEB_URL} \
          && dpkg -i koha-common*.deb \
+         && rm -f koha-common*.deb \
     ; fi \
-    ; rm -f koha-common*.deb \
       && rm -rf /var/cache/apt/archives/* \
       && rm -rf /var/lib/apt/lists/*
 
