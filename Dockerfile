@@ -9,7 +9,7 @@ LABEL maintainer="tomascohen@theke.io"
 RUN    apt update \
     && apt install -y \
             apache2 \
-            apache2-mpm-itk \
+            libapache2-mpm-itk \
             apt-transport-https \
             ca-certificates \
             curl \
