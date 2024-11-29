@@ -28,17 +28,17 @@ RUN if [ "${PKG_URL}" = "https://debian.koha-community.org/koha" ]; then \
     ; fi
 
 # Install Koha
-RUN ls
-RUN ls debs
+COPY debs /debs
+
 RUN echo ${KOHA_COMMON_DEB_URL}
 RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
-        if [ -d "debs" ]; then \
+        if [ -d "/debs" ]; then \
             echo "[INFO] === Installing from debs/" ; \
-            ls debs/ ; \
+            ls /debs ; \
             echo "[INFO] === ^^^ ===" ; \
             apt update \
               && apt install -y \
-                debs/*.deb \
+                /debs/*.deb \
         ; else \
             echo "[INFO] === Installing from the Debian repo" ; \
             apt update \
