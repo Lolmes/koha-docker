@@ -28,8 +28,6 @@ RUN if [ "${PKG_URL}" = "https://debian.koha-community.org/koha" ]; then \
     ; fi
 
 # Install Koha
-COPY debs /debs
-
 RUN echo ${KOHA_COMMON_DEB_URL}
 RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
         if [ -d "/debs" ]; then \
