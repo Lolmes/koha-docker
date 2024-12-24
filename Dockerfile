@@ -68,9 +68,8 @@ RUN sed -e "s/unix.*\/\/localhost/http\:\/\/koha\:5000/g" /etc/koha/apache-share
 
 RUN mkdir /docker
 
-COPY scripts/entrypoint.sh /docker/entrypoint.sh
-COPY scripts/run.sh        /docker/run.sh
-COPY templates /docker/templates
+COPY scripts/*.sh /docker/*.sh
+COPY templates    /docker/templates
 
 WORKDIR /docker
 
