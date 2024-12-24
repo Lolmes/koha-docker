@@ -70,11 +70,14 @@ RUN sed -e "s/unix.*\/\/localhost/http\:\/\/koha\:5000/g" /etc/koha/apache-share
 
 RUN mkdir /docker
 
-COPY run.sh /docker/run.sh
+COPY scripts/entrypoint.sh /docker/entrypoint.sh
+COPY scripts/run.sh        /docker/run.sh
 COPY templates /docker/templates
 
 WORKDIR /docker
 
 EXPOSE 8080 8081
 
-CMD [ "./run.sh" ]
+ENTRYPOINT ["/docker/entrypoint.sh"]
+
+CMD [ "/docker/run.sh" ]
