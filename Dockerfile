@@ -70,6 +70,7 @@ RUN mkdir /docker
 
 COPY scripts/entrypoint.sh /docker/entrypoint.sh
 COPY scripts/run.sh        /docker/run.sh
+COPY scripts/es_indexer.sh /docker/es_indexer.sh
 COPY scripts/worker.sh     /docker/worker.sh
 
 COPY templates /docker/templates
