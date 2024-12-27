@@ -54,7 +54,7 @@ then
         then
             #Database or user not created
             log "Creating database koha_${KOHA_INSTANCE}"
-            mysql --user=${MYSQL_ROOT_USER} --password=${MYSQL_ROOT_PASSWORD} --host=${MYSQL_SERVER} koha_${KOHA_INSTANCE} -e "CREATE DATABASE \`koha_${KOHA_INSTANCE}\`;"
+            mysql --user=${MYSQL_ROOT_USER} --password=${MYSQL_ROOT_PASSWORD} --host=${MYSQL_SERVER} -e "CREATE DATABASE \`koha_${KOHA_INSTANCE}\`;"
         fi
 
         mysql --user=koha_${KOHA_INSTANCE} --password=${MYSQL_PASSWORD} --host=${MYSQL_SERVER} koha_${KOHA_INSTANCE} -e "select 1" > /dev/null 2>&1
