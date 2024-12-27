@@ -15,8 +15,15 @@ RUN    apt update \
             curl \
             gnupg2 \
             supervisor \
+            locales \
     && rm -rf /var/cache/apt/archives/* \
     && rm -rf /var/lib/apt/lists/*
+
+# We need a local set
+RUN    echo "en_US.UTF-8 UTF-8" >> /etc/locale.gen \
+    && locale-gen \
+    && dpkg-reconfigure locales \
+    && /usr/sbin/update-locale LANG=en_US.UTF-8
 
 RUN if [ "${PKG_URL}" = "https://debian.koha-community.org/koha" ]; then \
         mkdir -p --mode=0755 /etc/apt/keyrings ; \
