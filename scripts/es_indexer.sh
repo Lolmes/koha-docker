@@ -7,7 +7,6 @@ fi
 
 source /usr/share/koha/bin/koha-functions.sh
 
-export QUEUE=${QUEUE:-default}
 export KOHA_INSTANCE=${KOHA_INSTANCE:-koha}
 
 while ! is_instance ${KOHA_INSTANCE}; do
@@ -30,4 +29,4 @@ fi
 
 echo "% * Starting ES indexer"
 koha-shell ${KOHA_INSTANCE} -c \
-        "/usr/share/koha/bin/workers/es_indexer_worker.pl"
+        "/usr/share/koha/bin/workers/es_indexer_daemon.pl"
