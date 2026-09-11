@@ -1,0 +1,126 @@
+---
+# Local test deployment with Traefik as the HTTP entrypoint.
+#
+# Usage:
+#   docker compose \
+#     -f docker-compose.yml \
+#     -f docker-compose.traefik.yml \
+#     --env-file .env.local \
+#     --profile es up -d
+#
+# Then browse (these *.localhost names resolve to 127.0.0.1 automatically on
+# most systems; otherwise add them to /etc/hosts):
+#   OPAC : http://test.koha.localhost:8888
+#   Staff: http://test-intra.koha.localhost:8888
+#   Traefik dashboard: http://localhost:8090
+#
+# Traefik listens on host port 8888 by default (override with TRAEFIK_HTTP_PORT)
+# to avoid clashing with anything already bound to :80. Routing proxies to the
+# `apache` service, which serves the OPAC on :8080 and staff on :8081.
+
+services:
+    # --env-file only affects variable interpolation, not the environment inside
+    # containers. The base compose wires every Koha service to `env_file: .env`,
+    # so we re-point them (and db) at .env.local here.
+    db:
+        env_file:
+            - .env.local
+
+    init:
+        env_file:
+            - .env.local
+
+    plack:
+        env_file:
+            - .env.local
+
+    cron:
+        env_file:
+            - .env.local
+
+    worker-default:
+        env_file:
+            - .env.local
+
+    worker-long-tasks:
+        env_file:
+            - .env.local
+
+    es-indexer:
+        env_file:
+            - .env.local
+
+    traefik:
+        image: traefik:v3.7
+        command:
+            - "--api.insecure=true"
+            - "--api.dashboard=true"
+            - "--providers.docker=true"
+            - "--providers.docker.exposedbydefault=false"
+            # Talk to the Docker API via the socket-proxy over TCP. Mounting
+            # /var/run/docker.sock directly is unreliable on Docker Desktop
+            # (the daemon returns empty errors), so we use tecnativa's proxy.
+            - "--providers.docker.endpoint=tcp://dockerproxy:2375"
+            - "--entrypoints.web.address=:80"
+        ports:
+            - "${TRAEFIK_HTTP_PORT:-8888}:80"
+            - "${TRAEFIK_DASHBOARD_PORT:-8090}:8080"   # Traefik dashboard
+        depends_on:
+            - dockerproxy
+        networks:
+            - proxy
+
+    # Read-only Docker API proxy so Traefik never touches the raw socket.
+    dockerproxy:
+        image: tecnativa/docker-socket-proxy:0.1.1
+        environment:
+            CONTAINERS: 1
+            NETWORKS: 1
+            SERVICES: 1
+            TASKS: 1
+            POST: 0
+        volumes:
+            - /var/run/docker.sock:/var/run/docker.sock:ro
+        networks:
+            - proxy
+
+    # Attach Traefik routing to the Apache reverse proxy. Apache serves the OPAC
+    # on 8080 and the staff interface on 8081; we expose each as its own router
+    # via a named service port (Traefik "service" = a loadbalancer to a port).
+    apache:
+        env_file:
+            - .env.local
+        # The published host ports are unnecessary behind Traefik; drop them so
+        # this override can run alongside other stacks without port clashes.
+        ports: !reset []
+        # apache stays on kohanet (to reach plack/db) and also joins the proxy
+        # network so Traefik can route to it.
+        networks:
+            - kohanet
+            - proxy
+        labels:
+            - "traefik.enable=true"
+            # Route via the shared proxy network (must match a network apache and
+            # traefik both belong to).
+            - "traefik.docker.network=${COMPOSE_PROJECT_NAME:-koha-docker}_proxy"
+            # --- OPAC: test.koha.localhost -> apache:8080 ---
+            - "traefik.http.routers.koha-opac.rule=Host(`${KOHA_OPAC_HOST:-test.koha.localhost}`)"
+            - "traefik.http.routers.koha-opac.entrypoints=web"
+            - "traefik.http.routers.koha-opac.service=koha-opac"
+            - "traefik.http.services.koha-opac.loadbalancer.server.port=8080"
+            # --- Staff: test-intra.koha.localhost -> apache:8081 ---
+            - "traefik.http.routers.koha-intra.rule=Host(`${KOHA_INTRA_HOST:-test-intra.koha.localhost}`)"
+            - "traefik.http.routers.koha-intra.entrypoints=web"
+            - "traefik.http.routers.koha-intra.service=koha-intra"
+            - "traefik.http.services.koha-intra.loadbalancer.server.port=8081"
+
+# The test instance uses its own named volumes (see .env.local). Declare them
+# here so the base + overlay project is self-contained.
+volumes:
+    test-db-data:
+    test-inst-data:
+    test-etc-data:
+
+networks:
+    # Shared network between Traefik and the apache reverse proxy.
+    proxy:
