@@ -1,5 +1,12 @@
 ---
-# Local test deployment with Traefik as the HTTP entrypoint.
+# Self-contained reference deployment: Koha behind its own Traefik instance.
+#
+# This overlay runs a complete, standalone reverse-proxy setup (Traefik + a
+# read-only Docker socket proxy) with no external dependencies. It is intended
+# as a REFERENCE for deploying Koha in containers behind Traefik.
+#
+# For day-to-day local testing against the shared koha-testing-docker proxy
+# (no bundled Traefik), use docker-compose.ktd-proxy.yml instead.
 #
 # Usage:
 #   docker compose \

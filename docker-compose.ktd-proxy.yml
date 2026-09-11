@@ -1,0 +1,94 @@
+---
+# Local testing via the shared KTD Traefik proxy (ktd_proxy).
+#
+# This overlay does NOT run its own Traefik. It reuses the shared proxy that
+# koha-testing-docker provides, exactly like KTD's own compose/proxy.yml: the
+# apache service joins the external `proxy` network and carries Traefik labels,
+# and the already-running proxy discovers it.
+#
+# Prerequisites: a koha-testing-docker checkout with $KTD_HOME set, and the
+# proxy started once:
+#
+#   ktd_proxy --start
+#
+# Then bring up koha-docker attached to it:
+#
+#   docker compose \
+#     -f docker-compose.yml \
+#     -f docker-compose.ktd-proxy.yml \
+#     --env-file .env.local \
+#     --profile es up -d
+#
+# Browse (the shared proxy listens on host :80 by default):
+#   OPAC : http://test.koha.localhost
+#   Staff: http://test-intra.koha.localhost
+#   Proxy dashboard: http://proxy.localhost
+#
+# For a self-contained alternative that runs its own Traefik (no KTD required),
+# see docker-compose.traefik.yml.
+
+services:
+    # --env-file only affects variable interpolation, not the environment inside
+    # containers. The base compose wires every Koha service to `env_file: .env`,
+    # so re-point them (and db) at .env.local for the `test` instance.
+    db:
+        env_file:
+            - .env.local
+    init:
+        env_file:
+            - .env.local
+    plack:
+        env_file:
+            - .env.local
+    cron:
+        env_file:
+            - .env.local
+    worker-default:
+        env_file:
+            - .env.local
+    worker-long-tasks:
+        env_file:
+            - .env.local
+    es-indexer:
+        env_file:
+            - .env.local
+
+    # Attach the Apache reverse proxy to the shared KTD proxy network and let
+    # Traefik route to it by hostname. Apache serves the OPAC on 8080 and the
+    # staff interface on 8081.
+    apache:
+        env_file:
+            - .env.local
+        # Host ports are unnecessary behind the shared proxy.
+        ports: !reset []
+        networks:
+            kohanet:
+            proxy:
+                aliases:
+                    - "${KOHA_OPAC_PREFIX}${KOHA_INSTANCE}${KOHA_OPAC_SUFFIX}${KOHA_DOMAIN}"
+                    - "${KOHA_INTRANET_PREFIX}${KOHA_INSTANCE}${KOHA_INTRANET_SUFFIX}${KOHA_DOMAIN}"
+        labels:
+            - "traefik.enable=true"
+            - "traefik.docker.network=proxy"
+            # OPAC. Primary host from .env.local, with the KTD-style
+            # <instance>.localhost as a fallback.
+            - "traefik.http.routers.${KOHA_INSTANCE}-opac.rule=Host(`${KOHA_OPAC_HOST:-test.koha.localhost}`) || Host(`${KOHA_INSTANCE}.localhost`)"
+            - "traefik.http.routers.${KOHA_INSTANCE}-opac.entrypoints=web"
+            - "traefik.http.routers.${KOHA_INSTANCE}-opac.service=${KOHA_INSTANCE}-opac"
+            - "traefik.http.services.${KOHA_INSTANCE}-opac.loadbalancer.server.port=8080"
+            # Staff interface.
+            - "traefik.http.routers.${KOHA_INSTANCE}-intra.rule=Host(`${KOHA_INTRA_HOST:-test-intra.koha.localhost}`) || Host(`${KOHA_INSTANCE}-intra.localhost`)"
+            - "traefik.http.routers.${KOHA_INSTANCE}-intra.entrypoints=web"
+            - "traefik.http.routers.${KOHA_INSTANCE}-intra.service=${KOHA_INSTANCE}-intra"
+            - "traefik.http.services.${KOHA_INSTANCE}-intra.loadbalancer.server.port=8081"
+
+# The test instance uses its own named volumes (see .env.local).
+volumes:
+    test-db-data:
+    test-inst-data:
+    test-etc-data:
+
+networks:
+    # Provided and owned by ktd_proxy (`docker network create proxy`).
+    proxy:
+        external: true

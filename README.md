@@ -230,6 +230,53 @@ docker compose --profile es --profile sip --profile z3950 up -d
 The one-shot `init` service creates the instance the first time you bring the
 stack up; the runtime services wait for it to finish before starting.
 
+## Reverse proxy / local testing
+
+Two optional overlays put the stack behind a Traefik reverse proxy and route the
+OPAC and staff interface by hostname. They both use `.env.local`, which defines
+a `test` instance served at `test.koha.localhost` (OPAC) and
+`test-intra.koha.localhost` (staff).
+
+### Self-contained reference (`docker-compose.traefik.yml`)
+
+Runs its own Traefik (plus a read-only Docker socket proxy) with no external
+dependencies. Intended as a **reference** for deploying Koha in containers
+behind Traefik.
+
+```bash
+docker compose \
+    -f docker-compose.yml -f docker-compose.traefik.yml \
+    --env-file .env.local --profile es up -d
+```
+
+Traefik listens on host port `8888` by default (override with
+`TRAEFIK_HTTP_PORT`):
+
+* OPAC: http://test.koha.localhost:8888
+* Staff: http://test-intra.koha.localhost:8888
+* Dashboard: http://localhost:8090
+
+### Shared KTD proxy (`docker-compose.ktd-proxy.yml`)
+
+For **local testing** alongside [koha-testing-docker](https://gitlab.com/koha-community/koha-testing-docker):
+it does not run its own Traefik, but attaches the `apache` service to KTD's
+shared `proxy` network with routing labels — the same pattern as KTD's own
+`compose/proxy.yml`. Start the shared proxy once (needs a KTD checkout with
+`$KTD_HOME` set), then bring up koha-docker attached to it:
+
+```bash
+ktd_proxy --start
+docker compose \
+    -f docker-compose.yml -f docker-compose.ktd-proxy.yml \
+    --env-file .env.local --profile es up -d
+```
+
+The shared proxy listens on host `:80`:
+
+* OPAC: http://test.koha.localhost
+* Staff: http://test-intra.koha.localhost
+* Dashboard: http://proxy.localhost
+
 ## Configure
 
 See the default [environment file](https://gitlab.com/koha-community/docker/koha-docker/-/raw/main/env/defaults.env?ref_type=heads)
