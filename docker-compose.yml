@@ -25,6 +25,12 @@ x-koha-common: &koha-common
     volumes:
         - ${INSTANCE_VOLUME:-inst-data}:/var/lib/koha:delegated
         - ${ETC_VOLUME:-etc-data}:/etc/koha/sites:delegated
+        # Apache vhost is generated once by koha-create in the init role and
+        # shared, so it stays sourced from Koha's own apache-site.conf.in.
+        - apache-sites-available:/etc/apache2/sites-available
+        - apache-sites-enabled:/etc/apache2/sites-enabled
+        - koha-log:/var/log/koha
+        - koha-cache:/var/cache/koha
     networks:
         - kohanet
     depends_on:
@@ -94,6 +100,10 @@ services:
         volumes:
             - ${INSTANCE_VOLUME:-inst-data}:/var/lib/koha:delegated
             - ${ETC_VOLUME:-etc-data}:/etc/koha/sites:delegated
+            - apache-sites-available:/etc/apache2/sites-available
+            - apache-sites-enabled:/etc/apache2/sites-enabled
+            - koha-log:/var/log/koha
+            - koha-cache:/var/cache/koha
         networks:
             - kohanet
         depends_on:
@@ -110,6 +120,12 @@ services:
         restart: always
         environment:
             KOHA_SERVICE: plack
+        # The Apache plack config proxies to http://koha:5000, so expose the
+        # Plack app server under the `koha` alias as well.
+        networks:
+            kohanet:
+                aliases:
+                    - koha
         tmpfs:
             - /tmp
         ulimits:
@@ -202,6 +218,10 @@ volumes:
     db-data:
     inst-data:
     etc-data:
+    apache-sites-available:
+    apache-sites-enabled:
+    koha-log:
+    koha-cache:
 
 networks:
     kohanet:
