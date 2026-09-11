@@ -1,160 +1,320 @@
 #!/bin/bash
+#
+# koha-docker role dispatcher.
+#
+# This image runs exactly ONE foreground process per container. The process is
+# selected by the KOHA_SERVICE environment variable (the "role"). There is no
+# supervisord anymore: each role ends in `exec`, so the chosen process becomes
+# PID 1 and receives signals directly (clean shutdown, correct `restart:`
+# semantics).
+#
+# Roles:
+#   init          one-shot: create the instance (DB, koha-create, languages,
+#                 config), write /healthy, then exit 0. Other roles wait for it.
+#   plack         Starman/Plack app server (the OPAC/staff backend)
+#   zebra         Zebra search server (zebrasrv)
+#   zebra-indexer Zebra incremental indexer (rebuild_zebra.pl -daemon)
+#   worker        background jobs worker for a single queue ($WORKER_QUEUE)
+#   es-indexer    Elasticsearch indexer daemon
+#   apache        Apache2 reverse proxy in front of Plack
+#   cron          cron daemon
+#   sip           SIP2 server
+#   z3950         Z39.50 / SRU responder
+#
+# Privilege model: the init/bootstrap role and apache run as root (init needs
+# to create users/DB; apache uses mpm-itk which drops per-vhost). Every other
+# service role runs as the instance user (${KOHA_INSTANCE}-koha) -- plack drops
+# via starman's --user/--group, and the remaining roles are wrapped in
+# `koha-shell`, which switches to the instance user and sets KOHA_CONF/PERL5LIB.
+# cron runs the system cron daemon as root; the Koha crontab entries themselves
+# run as the instance user.
+#
+# Back-compat: if KOHA_SERVICE is unset, the legacy USE_* flags are mapped to a
+# single role (USE_BACKEND -> plack, USE_APACHE2 -> apache, USE_CRON -> cron,
+# USE_Z3950 -> z3950, USE_SIP -> sip). Note that under supervisord USE_BACKEND
+# used to run several processes at once; that is now split across the plack,
+# zebra, zebra-indexer, worker and es-indexer roles (see docker-compose.yml).
 
-ts() {
-    date -Ins
-}
+set -euo pipefail
 
-log() {
-    echo $( ts ) "$@"
-}
-logerr() {
-    echo $( ts ) "$@" > /dev/stderr
-}
+ts() { date -Ins; }
+log() { echo "$(ts) $*"; }
+logerr() { echo "$(ts) $*" >&2; }
 
-#if no koha instance name was provided, then set it as "default"
-export KOHA_INSTANCE=${KOHA_INSTANCE:-default}
-
+# ---------------------------------------------------------------------------
+# Common environment
+# ---------------------------------------------------------------------------
+export KOHA_INSTANCE=${KOHA_INSTANCE:-kohadev}
 export KOHA_INTRANET_PORT=${KOHA_INTRANET_PORT:-8081}
 export KOHA_OPAC_PORT=${KOHA_OPAC_PORT:-8080}
 export USE_MEMCACHED=${USE_MEMCACHED:-yes}
 export MEMCACHED_SERVERS=${MEMCACHED_SERVERS:-memcached:11211}
 export MYSQL_SERVER=${MYSQL_SERVER:-db}
 export MYSQL_PASSWORD=${MYSQL_PASSWORD:-$(pwgen -s 15 1)}
-export ZEBRA_MARC_FORMAT=${ZEBRA_MARC_FORMAT:-marc21}
 export MYSQL_ROOT_USER=${MYSQL_ROOT_USER:-root}
+export ZEBRA_MARC_FORMAT=${ZEBRA_MARC_FORMAT:-marc21}
 export KOHA_LIB_SHARE=${KOHA_LIB_SHARE:-/tmp/libshare}
 export KOHA_PLACK_NAME=${KOHA_PLACK_NAME:-koha}
 export KOHA_ES_NAME=${KOHA_ES_NAME:-es}
+export PLACK_MAX_REQUESTS=${PLACK_MAX_REQUESTS:-50}
+export PLACK_WORKERS=${PLACK_WORKERS:-2}
+# Worker tuning
+export WORKER_QUEUE=${WORKER_QUEUE:-default}
+export WORKER_MAX_PROCESSES=${WORKER_MAX_PROCESSES:-1}
 
-log "Initialising koha instance $KOHA_INSTANCE"
+export KOHA_CONF="/etc/koha/sites/${KOHA_INSTANCE}/koha-conf.xml"
+export PERL5LIB=${PERL5LIB:-/usr/share/koha/lib}
+export KOHA_HOME=${KOHA_HOME:-/usr/share/koha}
 
-[ -d "$KOHA_LIB_SHARE" ] && [ ! "$(ls -A $KOHA_LIB_SHARE)" ] && cp -r /usr/share/koha/lib/* $KOHA_LIB_SHARE;
+# Health marker lives on the shared instance volume (/var/lib/koha) so that the
+# one-shot `init` container and the runtime role containers all see the same
+# file. (A file under / would be private to each container.)
+export HEALTHY_MARKER=${HEALTHY_MARKER:-/var/lib/koha/${KOHA_INSTANCE}-healthy}
 
-envsubst < ./templates/koha-sites.conf > /etc/koha/koha-sites.conf
-echo -n "${KOHA_INSTANCE}:koha_${KOHA_INSTANCE}:${MYSQL_PASSWORD}:koha_${KOHA_INSTANCE}:${MYSQL_SERVER}" > /etc/koha/passwd
-
-if [ ! -f "/usr/share/koha/bin/koha-functions.sh" ]
-then
-    logerr "koha-functions should be present"
+if [ ! -f "/usr/share/koha/bin/koha-functions.sh" ]; then
+    logerr "koha-functions.sh should be present"
     exit 1
 fi
-
+# shellcheck disable=SC1091
 source /usr/share/koha/bin/koha-functions.sh
 
-if [ "${USE_BACKEND}" = "1" ] || [ "${USE_BACKEND}" = "true" ]
-then
-    #if there is no /var/lib/koha/<instance> directory, then we must install
-    if ! is_instance ${KOHA_INSTANCE} || [ ! -f "/etc/koha/sites/${KOHA_INSTANCE}/koha_conf.xml" ]
-    then
-        log "Creating instance ${KOHA_INSTANCE}"
-        #try to connect to database
-        mysql --user=${MYSQL_ROOT_USER} --password=${MYSQL_ROOT_PASSWORD} --host=${MYSQL_SERVER} koha_${KOHA_INSTANCE} -e "select 1" > /dev/null 2>&1
+# ---------------------------------------------------------------------------
+# Role resolution (KOHA_SERVICE, with USE_* back-compat)
+# ---------------------------------------------------------------------------
+is_true() { [ "$1" = "1" ] || [ "$1" = "true" ]; }
 
-        if [ "$?" != "0" ]
-        then
-            #Database or user not created
+resolve_role() {
+    if [ -n "${KOHA_SERVICE:-}" ]; then
+        echo "${KOHA_SERVICE}"
+        return
+    fi
+    # Legacy USE_* flags -> single role
+    if is_true "${USE_BACKEND:-}"; then echo "plack"; return; fi
+    if is_true "${USE_APACHE2:-}"; then echo "apache"; return; fi
+    if is_true "${USE_CRON:-}";    then echo "cron"; return; fi
+    if is_true "${USE_Z3950:-}";   then echo "z3950"; return; fi
+    if is_true "${USE_SIP:-}";     then echo "sip"; return; fi
+    echo ""
+}
+
+wait_for_instance() {
+    while ! is_instance "${KOHA_INSTANCE}"; do
+        log "Waiting for instance ${KOHA_INSTANCE} to be created..."
+        sleep 5
+    done
+}
+
+wait_for_healthy() {
+    while [ ! -f "${HEALTHY_MARKER}" ]; do
+        log "Waiting for instance ${KOHA_INSTANCE} to become healthy..."
+        sleep 5
+    done
+}
+
+ensure_koha_user() {
+    local username="${KOHA_INSTANCE}-koha"
+    if ! getent passwd "${username}" > /dev/null; then
+        adduser --no-create-home --disabled-password \
+            --gecos "Koha instance ${username}" \
+            --home "/var/lib/koha/${KOHA_INSTANCE}" \
+            --quiet "${username}"
+        log "User ${username} created"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# init role: one-time instance bootstrap. Idempotent. Writes /healthy on exit.
+# ---------------------------------------------------------------------------
+role_init() {
+    log "Initialising koha instance ${KOHA_INSTANCE}"
+
+    [ -d "${KOHA_LIB_SHARE}" ] && [ ! "$(ls -A "${KOHA_LIB_SHARE}")" ] \
+        && cp -r /usr/share/koha/lib/* "${KOHA_LIB_SHARE}"
+
+    envsubst < ./templates/koha-sites.conf > /etc/koha/koha-sites.conf
+    echo -n "${KOHA_INSTANCE}:koha_${KOHA_INSTANCE}:${MYSQL_PASSWORD}:koha_${KOHA_INSTANCE}:${MYSQL_SERVER}" \
+        > /etc/koha/passwd
+
+    # Create the database/user if needed
+    if ! is_instance "${KOHA_INSTANCE}" || [ ! -f "/etc/koha/sites/${KOHA_INSTANCE}/koha_conf.xml" ]; then
+        log "Creating instance ${KOHA_INSTANCE}"
+        if ! mysql --user="${MYSQL_ROOT_USER}" --password="${MYSQL_ROOT_PASSWORD}" --host="${MYSQL_SERVER}" "koha_${KOHA_INSTANCE}" -e "select 1" > /dev/null 2>&1; then
             log "Creating database koha_${KOHA_INSTANCE}"
-            mysql --user=${MYSQL_ROOT_USER} --password=${MYSQL_ROOT_PASSWORD} --host=${MYSQL_SERVER} -e "CREATE DATABASE \`koha_${KOHA_INSTANCE}\`;"
+            mysql --user="${MYSQL_ROOT_USER}" --password="${MYSQL_ROOT_PASSWORD}" --host="${MYSQL_SERVER}" \
+                -e "CREATE DATABASE \`koha_${KOHA_INSTANCE}\`;"
         fi
 
-        mysql --user=koha_${KOHA_INSTANCE} --password=${MYSQL_PASSWORD} --host=${MYSQL_SERVER} koha_${KOHA_INSTANCE} -e "select 1" > /dev/null 2>&1
-
-        if [ "$?" != "0" ]
-        then
+        if ! mysql --user="koha_${KOHA_INSTANCE}" --password="${MYSQL_PASSWORD}" --host="${MYSQL_SERVER}" "koha_${KOHA_INSTANCE}" -e "select 1" > /dev/null 2>&1; then
             log "Creating user koha_${KOHA_INSTANCE}"
-            mysql --user=${MYSQL_ROOT_USER} --password=${MYSQL_ROOT_PASSWORD} --host=${MYSQL_SERVER} mysql << EOF
-    CREATE USER \`koha_${KOHA_INSTANCE}\`@'%' IDENTIFIED BY '${MYSQL_PASSWORD}';
-    GRANT ALL PRIVILEGES ON \`koha_${KOHA_INSTANCE}\`.* TO \`koha_${KOHA_INSTANCE}\`@'%';
-    FLUSH PRIVILEGES;   
+            mysql --user="${MYSQL_ROOT_USER}" --password="${MYSQL_ROOT_PASSWORD}" --host="${MYSQL_SERVER}" mysql <<EOF
+CREATE USER \`koha_${KOHA_INSTANCE}\`@'%' IDENTIFIED BY '${MYSQL_PASSWORD}';
+GRANT ALL PRIVILEGES ON \`koha_${KOHA_INSTANCE}\`.* TO \`koha_${KOHA_INSTANCE}\`@'%';
+FLUSH PRIVILEGES;
 EOF
         fi
     fi
 
-    if ! is_instance ${KOHA_INSTANCE} || [ ! -f "/etc/koha/sites/${KOHA_INSTANCE}/koha_conf.xml" ]
-    then
+    if ! is_instance "${KOHA_INSTANCE}" || [ ! -f "/etc/koha/sites/${KOHA_INSTANCE}/koha_conf.xml" ]; then
         log "Executing koha-create for instance ${KOHA_INSTANCE}"
-        koha-create --use-db ${KOHA_INSTANCE} | true
+        koha-create --use-db "${KOHA_INSTANCE}" || true
     else
-        log "Creating directories structure"
-        koha-create-dirs ${KOHA_INSTANCE}
+        log "Ensuring directory structure"
+        koha-create-dirs "${KOHA_INSTANCE}"
     fi
 
-    envsubst < ./templates/supervisor/plack.conf > /etc/supervisor/conf.d/plack.conf
-
-    if [ "${OVERRIDE_SYSPREF_SearchEngine}" != "Elasticsearch" ]
-    then
-        envsubst < ./templates/supervisor/zebra.conf > /etc/supervisor/conf.d/zebra.conf
-    else
-        log "Rebuilding elasticsearch indicies in the background"
-        koha-elasticsearch --rebuild -p $(grep -c ^processor /proc/cpuinfo) ${KOHA_INSTANCE} &
-    fi
-
-    for i in $(koha-translate -l)
-    do
-        if [ "${KOHA_LANGS}" = "" ] || ! echo "${KOHA_LANGS}"|grep -q -w $i
-        then
-            log "Removing language $i"
-            koha-translate -r $i
-        else
-            log "Checking language $i"
-            koha-translate -c $i
+    # Languages
+    for i in $(koha-translate -l); do
+        if [ -z "${KOHA_LANGS:-}" ] || ! echo "${KOHA_LANGS}" | grep -q -w "$i"; then
+            [ "$i" != "en" ] && { log "Removing language $i"; koha-translate -r "$i"; }
         fi
     done
-
-    if [ "${KOHA_LANGS}" != "" ]
-    then
-        log "Installing languages"
-        LANGS=$(koha-translate -l)
-        for i in $KOHA_LANGS
-        do
-            if ! echo "${LANGS}"|grep -q -w $i
-            then
+    if [ -n "${KOHA_LANGS:-}" ]; then
+        local installed
+        installed=$(koha-translate -l)
+        for i in ${KOHA_LANGS}; do
+            if ! echo "${installed}" | grep -q -w "$i"; then
                 log "Installing language $i"
-                koha-translate -i $i
-            else
-                log "Language $i already present"
+                koha-translate -i "$i"
             fi
         done
     fi
-    touch /healthy
-fi
 
-if [ "$USE_SIP" = "1" ] || [ "$USE_SIP" = "true" ]
-then
+    # If using Elasticsearch, kick a rebuild once (best effort)
+    if [ "${OVERRIDE_SYSPREF_SearchEngine:-}" = "Elasticsearch" ]; then
+        log "Rebuilding Elasticsearch indices (best effort)"
+        koha-elasticsearch --rebuild -p "$(grep -c ^processor /proc/cpuinfo)" "${KOHA_INSTANCE}" || true
+    fi
 
-    echo "Configuring SIPServer"
+    # Make sure no init.d/packaged daemons are lingering (we run them ourselves)
+    koha-indexer --stop "${KOHA_INSTANCE}" 2>/dev/null || true
+    koha-zebra --stop "${KOHA_INSTANCE}" 2>/dev/null || true
+
+    touch "${HEALTHY_MARKER}"
+    log "Instance ${KOHA_INSTANCE} initialised."
+}
+
+# ---------------------------------------------------------------------------
+# Runtime roles: each ends in `exec` (one foreground process = PID 1)
+# ---------------------------------------------------------------------------
+role_plack() {
+    wait_for_instance
+    wait_for_healthy
+    ensure_koha_user
+    log "Starting Plack (starman) for ${KOHA_INSTANCE}"
+    exec /usr/bin/starman -M FindBin \
+        --max-requests "${PLACK_MAX_REQUESTS}" \
+        --workers "${PLACK_WORKERS}" \
+        -E deployment \
+        --user="${KOHA_INSTANCE}-koha" --group="${KOHA_INSTANCE}-koha" \
+        --listen 0.0.0.0:5000 \
+        --access-log /dev/stdout --error-log /dev/stdout \
+        "/etc/koha/plack.psgi"
+}
+
+role_zebra() {
+    wait_for_instance
+    wait_for_healthy
+    ensure_koha_user
+    log "Starting Zebra server for ${KOHA_INSTANCE} (as ${KOHA_INSTANCE}-koha)"
+    exec koha-shell "${KOHA_INSTANCE}" -c \
+        "/usr/bin/zebrasrv -v 1 -f ${KOHA_CONF}"
+}
+
+role_zebra_indexer() {
+    wait_for_instance
+    wait_for_healthy
+    ensure_koha_user
+    log "Starting Zebra indexer for ${KOHA_INSTANCE} (as ${KOHA_INSTANCE}-koha)"
+    exec koha-shell "${KOHA_INSTANCE}" -c \
+        "/usr/bin/perl /usr/share/koha/bin/migration_tools/rebuild_zebra.pl -daemon -sleep 5"
+}
+
+role_worker() {
+    wait_for_instance
+    wait_for_healthy
+    ensure_koha_user
+    log "Starting background jobs worker (queue=${WORKER_QUEUE}, max-processes=${WORKER_MAX_PROCESSES})"
+    exec koha-shell "${KOHA_INSTANCE}" -c \
+        "/usr/share/koha/bin/workers/background_jobs_worker.pl --queue ${WORKER_QUEUE} --max-processes ${WORKER_MAX_PROCESSES}"
+}
+
+role_es_indexer() {
+    wait_for_instance
+    wait_for_healthy
+    ensure_koha_user
+    log "Starting Elasticsearch indexer daemon for ${KOHA_INSTANCE}"
+    exec koha-shell "${KOHA_INSTANCE}" -c \
+        "/usr/share/koha/bin/workers/es_indexer_daemon.pl"
+}
+
+role_apache() {
+    wait_for_instance
+    wait_for_healthy
+    ensure_koha_user
+    log "Enabling Plack proxy and starting Apache2"
+    koha-plack --enable "${KOHA_INSTANCE}" || true
+    a2enmod proxy proxy_http > /dev/null 2>&1 || true
+    # /etc/apache2/envvars references unset vars; don't let `set -u` abort.
+    set +u
+    # shellcheck disable=SC1091
+    source /etc/apache2/envvars
+    set -u
+    exec apachectl -D FOREGROUND -k start
+}
+
+role_cron() {
+    log "Starting cron"
+    exec /usr/sbin/cron -f -L 5
+}
+
+role_sip() {
+    wait_for_instance
+    wait_for_healthy
+    generate_sip_config
+    log "Starting SIP2 server for ${KOHA_INSTANCE}"
+    exec koha-shell "${KOHA_INSTANCE}" -c \
+        "/usr/bin/perl /usr/share/koha/lib/C4/SIP/SIPServer.pm /etc/koha/sites/${KOHA_INSTANCE}/SIPconfig.xml"
+}
+
+role_z3950() {
+    wait_for_instance
+    wait_for_healthy
+    ensure_koha_user
+    koha-z3950-responder --enable "${KOHA_INSTANCE}" || true
+    log "Starting Z39.50 responder for ${KOHA_INSTANCE} (as ${KOHA_INSTANCE}-koha)"
+    exec koha-shell "${KOHA_INSTANCE}" -c \
+        "perl /usr/share/koha/bin/z3950_responder.pl"
+}
+
+# ---------------------------------------------------------------------------
+# SIP config generation (from env), reused by the sip role.
+# ---------------------------------------------------------------------------
+generate_sip_config() {
+    log "Generating SIP configuration"
     SIP_CONF_ACCOUNTS=''
-    for ac in $SIP_ACCOUNTS
-    do
-        SIP_PWD='SIP_${ac}_PWD'
-        SIP_DLTR='SIP_${ac}_DLTR'
-        SIP_ERR='SIP_${ac}_ERR'
-        SIP_LIB='SIP_${ac}_LIB'
-        SIP_CONF_ACCOUNTS=$(cat << EOF
+    for ac in ${SIP_ACCOUNTS:-}; do
+        SIP_PWD="SIP_${ac}_PWD"; SIP_DLTR="SIP_${ac}_DLTR"
+        SIP_ERR="SIP_${ac}_ERR"; SIP_LIB="SIP_${ac}_LIB"
+        SIP_CONF_ACCOUNTS=$(cat <<EOF
         ${SIP_CONF_ACCOUNTS}
-        <login  id=\"${ac}\" password="${!SIP_PWD}"
-                delimiter="${!SIP_DLTR:-|}" error-detect="${!SIP_ERR:-enabled}" 
-                institution="${!SIP_LIB}"
+        <login  id="${ac}" password="${!SIP_PWD:-}"
+                delimiter="${!SIP_DLTR:-|}" error-detect="${!SIP_ERR:-enabled}"
+                institution="${!SIP_LIB:-}"
         />
 EOF
 )
     done
+    export SIP_CONF_ACCOUNTS
 
     SIP_CONF_LIBS=''
-    for lib in $SIP_LIBS
-    do
-        SIP_IMPL='SIP_${lib}_IMPL'
-        SIP_PARAMS='SIP_${lib}_PARAMS'
-        SIP_CI='SIP_${lib}_CI'
-        SIP_RNW='SIP_${lib}_RNW'
-        SIP_CO='SIP_${lib}_CO'
-        SIP_SU='SIP_${lib}_SU'
-        SIP_OL='SIP_${lib}_OL'
-        SIP_TO='SIP_${lib}_TO'
-        SIP_RET='SIP_${lib}_RET'
-        SIP_CONF_LIBS=$(cat << EOF
+    for lib in ${SIP_LIBS:-}; do
+        SIP_IMPL="SIP_${lib}_IMPL"; SIP_PARAMS="SIP_${lib}_PARAMS"
+        SIP_CI="SIP_${lib}_CI"; SIP_RNW="SIP_${lib}_RNW"; SIP_CO="SIP_${lib}_CO"
+        SIP_SU="SIP_${lib}_SU"; SIP_OL="SIP_${lib}_OL"; SIP_TO="SIP_${lib}_TO"
+        SIP_RET="SIP_${lib}_RET"
+        SIP_CONF_LIBS=$(cat <<EOF
         ${SIP_CONF_LIBS}
-        <institution id="${lib}" implementation="${!SIP_IMPL:-ILS}" parms="${!SIP_PARAMS}">
+        <institution id="${lib}" implementation="${!SIP_IMPL:-ILS}" parms="${!SIP_PARAMS:-}">
          <policy checkin="${!SIP_CI:-true}" renewal="${!SIP_RNW:-true}" checkout="${!SIP_CO:-true}"
                  status_update="${!SIP_SU:-false}" offline="${!SIP_OL:-false}"
                  timeout="${!SIP_TO:-100}"
@@ -163,37 +323,33 @@ EOF
 EOF
 )
     done
+    export SIP_CONF_LIBS
 
-    envsubst < ./templates/SIPconfig.xml > /etc/koha/sites/${KOHA_INSTANCE}/SIPconfig.xml
-    envsubst < ./templates/supervisor/sip.conf > /etc/supervisor/conf.d/sip.conf
-fi
+    envsubst < ./templates/SIPconfig.xml > "/etc/koha/sites/${KOHA_INSTANCE}/SIPconfig.xml"
+}
 
-envsubst < ./templates/supervisor/supervisord.conf > /etc/supervisor/supervisord.conf
+# ---------------------------------------------------------------------------
+# Dispatch
+# ---------------------------------------------------------------------------
+ROLE="$(resolve_role)"
 
-if [ "${USE_APACHE2}" = "1" ] || [ "${USE_APACHE2}" = "true" ]
-then
-    log "Executing koha-create for instance ${KOHA_INSTANCE}"
-    koha-create --use-db ${KOHA_INSTANCE} | true
-
-    koha-plack --enable ${KOHA_INSTANCE}
-    envsubst < ./templates/supervisor/apache2.conf > /etc/supervisor/conf.d/apache2.conf
-
-    a2enmod proxy
-fi
-
-if [ "${USE_CRON}" = "1" ] || [ "${USE_CRON}" = "true" ]
-then
-    envsubst < ./templates/supervisor/cron.conf > /etc/supervisor/conf.d/cron.conf
-fi
-
-if [ "${USE_Z3950}" = "1" ] || [ "${USE_Z3950}" = "true" ]
-then
-    koha-z3950-responder --enable $KOHA_INSTANCE
-    envsubst < ./templates/supervisor/z3950.conf > /etc/supervisor/conf.d/z3950.conf
-fi
-
-service apache2 stop
-koha-indexer --stop ${KOHA_INSTANCE}
-koha-zebra --stop ${KOHA_INSTANCE}
-
-supervisord -c /etc/supervisor/supervisord.conf
+case "${ROLE}" in
+    init)          role_init ;;
+    plack|backend) role_plack ;;
+    zebra)         role_zebra ;;
+    zebra-indexer) role_zebra_indexer ;;
+    worker)        role_worker ;;
+    es-indexer)    role_es_indexer ;;
+    apache|apache2)role_apache ;;
+    cron)          role_cron ;;
+    sip)           role_sip ;;
+    z3950)         role_z3950 ;;
+    "")
+        logerr "No role selected. Set KOHA_SERVICE (init|plack|zebra|zebra-indexer|worker|es-indexer|apache|cron|sip|z3950) or a legacy USE_* flag."
+        exit 1
+        ;;
+    *)
+        logerr "Unknown KOHA_SERVICE role: ${ROLE}"
+        exit 1
+        ;;
+esac

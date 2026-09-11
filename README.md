@@ -7,40 +7,149 @@ Docker implementation of Koha
 This container image is designed to be as close as possible to a packages install. What service is
 run in the container depends on environment variables being set.
 
-The services themselves are launched by a `supervisord` instance. This is not ideal, but it was a good
-starting point back in 2019. FIXME: processes should be triggered in foreground instead of relying
-on `supervisord`.
+Each container runs **exactly one foreground process** as PID 1 — there is no
+`supervisord`. The process is selected by the `KOHA_SERVICE` environment
+variable (the "role"). Running one process per container gives clean signal
+handling, correct Docker `restart:` semantics, independent scaling, and log
+streaming straight to `docker logs`.
 
-Having a working container image is crucial for future enhancements. As we say: perfect is the enemy of possible.
+### Service roles
+
+`KOHA_SERVICE` (set per service in `docker-compose.yml`) selects the process:
+
+| Role            | Process                                   | Runs as |
+|-----------------|-------------------------------------------|---------|
+| `init`          | one-shot instance bootstrap, then exits 0 | root    |
+| `plack`         | Starman/Plack application server          | instance user |
+| `apache`        | Apache2 reverse proxy (publishes ports)   | root (mpm-itk) |
+| `cron`          | cron daemon                               | root    |
+| `worker`        | background jobs worker for one queue       | instance user |
+| `es-indexer`    | Elasticsearch indexer daemon               | instance user |
+| `zebra`         | Zebra search server (`zebrasrv`)          | instance user |
+| `zebra-indexer` | Zebra incremental indexer                 | instance user |
+| `sip`           | SIP2 server                               | instance user |
+| `z3950`         | Z39.50 / SRU responder                    | instance user |
+
+The `init` service is a one-shot: it creates the instance (database,
+`koha-create`, languages), writes a shared health marker
+(`/var/lib/koha/<instance>-healthy`) and exits. Every runtime service waits for
+`init` to complete successfully (`depends_on: service_completed_successfully`)
+before starting, so instance creation never races across containers.
+
+Only `init` and `apache` run as root (they need to create users/DB or use
+mpm-itk). Every other role runs as the instance user `<instance>-koha`: `plack`
+drops via Starman's `--user`/`--group`, and the rest are wrapped in `koha-shell`.
+
+### Background jobs workers
+
+Koha has two generic job queues, `default` and `long_tasks`. The compose file
+runs **one worker container per queue** (`worker-default`, `worker-long-tasks`)
+so a large batch job does not starve interactive jobs. Per-worker concurrency is
+controlled with `WORKER_MAX_PROCESSES`. The `elastic_index` queue is handled
+separately by the `es-indexer` role, not by a generic worker.
+
+### Search engine
+
+Pick the backend that matches `OVERRIDE_SYSPREF_SearchEngine` using compose
+profiles:
+
+* **Elasticsearch** (default): enable the `es-indexer` service — `--profile es`.
+* **Zebra**: enable the `zebra` and `zebra-indexer` services — `--profile zebra`.
+
+The `sip` and `z3950` roles are likewise optional (`--profile sip`,
+`--profile z3950`).
+
+### Backward compatibility
+
+The legacy `USE_BACKEND` / `USE_APACHE2` / `USE_CRON` / `USE_Z3950` / `USE_SIP`
+flags still work: if `KOHA_SERVICE` is unset, the first enabled flag is mapped to
+a single role (`USE_BACKEND`→`plack`, `USE_APACHE2`→`apache`, etc.). Note that
+`USE_BACKEND` used to start several processes at once under supervisord; that is
+now split across the `plack`, `zebra`/`zebra-indexer`, `worker` and `es-indexer`
+services. Prefer `KOHA_SERVICE`.
+
+### `koha-core` instead of `koha-common`
+
+The image installs Koha through the **`koha-core`** metapackage rather than `koha-common`.
+
+`koha-core` is the docker-oriented Koha package: it ships Koha, all of its Perl
+dependencies and the full set of `koha-*` admin scripts (`koha-create`,
+`koha-plack`, `koha-zebra`, `koha-indexer`, …), but it deliberately **excludes
+the bundled third-party services** that `koha-common` pulls in as hard
+dependencies:
+
+| Service          | `koha-common` | `koha-core` |
+|------------------|:-------------:|:-----------:|
+| `rabbitmq-server`| dependency    | —           |
+| `memcached`      | dependency    | —           |
+| `apache2`        | dependency    | —           |
+| `idzebra-2.0`    | dependency    | —           |
+| `mariadb-server` | (client only) | (client only) |
+
+The main win is that **RabbitMQ is no longer dragged in**. The background jobs
+worker falls back to the database/polling queue when no message broker is
+configured, which is exactly what this multi-container setup wants (each broker,
+cache and DB is its own service — or simply not used).
+
+Because `koha-core` no longer pulls them in, the image installs only the pieces
+it actually runs in its different roles: `apache2` (+ `libapache2-mpm-itk`) for
+the OPAC/staff reverse proxy, and `idzebra-2.0` + `yaz` for the Zebra search
+backend. `memcached`, MariaDB and Elasticsearch run as their own stock-image
+services in `docker-compose.yml`.
+
+## Maintained Koha versions
+
+Official images are built for every maintained Koha version. The version string
+maps to a component in the [Koha APT repository](https://debian.koha-community.org/koha/dists/):
+
+| Version | Role          | Built         |
+|---------|---------------|---------------|
+| 26.05   | stable        | automatic     |
+| 25.11   | oldstable     | on demand     |
+| 25.05   | oldoldstable  | on demand     |
+| 24.11   | maintained    | on demand     |
+
+The `stable` image tag always tracks the current stable version (26.05). See
+[Continuous integration](#continuous-integration) for how the matrix is built.
 
 ## Building
 
-Building the image is fairly simple. For example, if you wanted to build an image for Koha v24.05.05, you would run:
+Building the image is fairly simple. For example, if you wanted to build an image for Koha v26.05.05, you would run:
 
 ```shell
-export KOHA_VERSION=24.05
-export FULL_KOHA_VERSION=24.05.05
+export KOHA_VERSION=26.05
+export FULL_KOHA_VERSION=26.05.05
 docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t koha/base:$FULL_KOHA_VERSION .
 ```
 
 The build process will set the Debian repository and pull the latest packages from the `$KOHA_VERSION`
 component.
 
-You can specify a URL pointing to your own `koha-common` package, by using `$KOHA_COMMON_DEB_URL` variable
+The base image can be overridden (for example to build on Debian trixie) with the
+`BASE_IMAGE` build argument, which defaults to `debian:bookworm`:
+
+```shell
+docker build \
+    --build-arg KOHA_VERSION=26.05 \
+    --build-arg BASE_IMAGE=debian:trixie \
+    -t koha/base:26.05-trixie .
+```
+
+You can specify a URL pointing to your own `koha-core` package, by using `$KOHA_COMMON_DEB_URL` variable
 like this:
 
 
 ```bash
-export KOHA_COMMON_DEB_URL="https://custom.repo/koha/montgomery-v24.05.05-03/koha-common_24.05.05.montgomery.03-1_all.deb"
-export KOHA_VERSION=24.05
-export FULL_KOHA_VERSION="24.05.05.montgomery.03"
+export KOHA_COMMON_DEB_URL="https://custom.repo/koha/montgomery-v26.05.05-03/koha-core_26.05.05.montgomery.03-1_all.deb"
+export KOHA_VERSION=26.05
+export FULL_KOHA_VERSION="26.05.05.montgomery.03"
 docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t koha/base:$FULL_KOHA_VERSION .
 ```
 
 ### OPTIONAL: Only use custom packages
 
 The above process would dowload all required `koha*.deb` packages from the community repository
-and  *optionally* use a custom `koha-common` package from a URL.
+and  *optionally* use a custom `koha-core` package from a URL.
 
 If you are building a pipeline and prefer to provide all the packages locally, all you need to do is
 create a `debs/` directory in the project's root, and put the `.deb` packages there.
@@ -48,18 +157,62 @@ create a `debs/` directory in the project's root, and put the `.deb` packages th
 ```bash
 mkdir -p debs/
 cp some/path/*.deb debs/
-export KOHA_VERSION=24.05
-export FULL_KOHA_VERSION=24.05.05
+export KOHA_VERSION=26.05
+export FULL_KOHA_VERSION=26.05.05
 docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t koha/base:$FULL_KOHA_VERSION .
 ```
+
+## Continuous integration
+
+The GitLab pipeline (`.gitlab-ci.yml`) builds **multi-architecture** images
+(`linux/amd64` + `linux/arm64`), following the same approach as
+[koha-testing-docker](https://gitlab.com/koha-community/koha-testing-docker):
+instead of relying on slow QEMU emulation, each architecture is built natively
+on its own GitLab SaaS runner (`saas-linux-medium-amd64` /
+`saas-linux-medium-arm64`) and pushed with an arch-specific tag. A final
+`manifest` stage stitches the per-arch tags into a single multi-arch manifest,
+published to both the GitLab registry and Docker Hub (`koha/base`).
+
+The pipeline has two stages:
+
+1. **build** — `<version>-amd64` and `<version>-arm64` jobs build and push the
+   per-architecture images.
+2. **manifest** — `<version>-manifest` pulls both arch images, creates the
+   multi-arch manifest (`koha/base:<version>`), and — for the current stable
+   version — also publishes the `koha/base:stable` alias.
+
+The build matrix is over the maintained Koha versions. The current **stable**
+version (`STABLE_VERSION` in the CI file) builds automatically; the other
+maintained versions are wired as `when: manual` so they can be built on demand
+(and run automatically on scheduled pipelines). To add or roll versions, edit
+the matrix jobs and `STABLE_VERSION` in `.gitlab-ci.yml`.
+
+The following CI/CD variables are expected:
+
+* `GITLAB_REGISTRY_USER` / `GITLAB_REGISTRY_TOKEN` — push to the GitLab registry.
+* `REGISTRY_USER` / `REGISTRY_PASSWORD` — push to Docker Hub (`koha/base`).
 
 ## How to use
 
 ```bash
 git clone https://gitlab.com/koha-community/docker/koha-docker.git --depth 1 --branch main
 cd koha-docker
-docker-compose up -d
+
+# Elasticsearch (default) — enable the es-indexer service
+docker compose --profile es up -d
+
+# ...or Zebra instead
+docker compose --profile zebra up -d
 ```
+
+Optional services are behind profiles too, and can be combined:
+
+```bash
+docker compose --profile es --profile sip --profile z3950 up -d
+```
+
+The one-shot `init` service creates the instance the first time you bring the
+stack up; the runtime services wait for it to finish before starting.
 
 ## Configure
 

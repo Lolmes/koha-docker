@@ -1,24 +1,20 @@
-version: '3'
+---
+# NCIP responder overlay. Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.ncip.yml up -d
 services:
   ncip:
     image: bywater/koha-ncip-server:v19.05-latest
     depends_on:
-      - koha
+      init:
+        condition: service_completed_successfully
     environment:
-      - KOHA_CONF=/conf/koha-conf.xml
+      - KOHA_CONF=/etc/koha/sites/${KOHA_INSTANCE}/koha-conf.xml
     env_file:
       - .env
-    ports: 
+    ports:
       - 3000:3000
     volumes:
-      - koha_conf:/conf
-      - koha_lib:/kohalib
+      - ${ETC_VOLUME:-etc-data}:/etc/koha/sites:delegated
+      - ${INSTANCE_VOLUME:-inst-data}:/var/lib/koha:delegated
     networks:
       - kohanet
-  koha:
-    volumes:
-      - koha_conf:/etc/koha/sites/${KOHA_INSTANCE}
-      - koha_lib:/usr/share/koha/lib/
-volumes:
-  koha_conf:
-  koha_lib:

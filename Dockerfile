@@ -25,6 +25,9 @@ LABEL maintainer="tomascohen@theke.io"
 # runs itself: apache2 (+ mpm-itk) for the reverse proxy, and idzebra-2.0 + yaz
 # for the Zebra search backend. memcached, MariaDB and Elasticsearch run as
 # their own stock-image services.
+#
+# This single image is reused by every compose service; each runs one
+# foreground process selected by KOHA_SERVICE (see scripts/run.sh).
 RUN    apt-get update \
     && apt-get install -y --no-install-recommends \
             apache2 \
@@ -35,7 +38,6 @@ RUN    apt-get update \
             ca-certificates \
             curl \
             gnupg2 \
-            supervisor \
             locales \
     && rm -rf /var/cache/apt/archives/* \
     && rm -rf /var/lib/apt/lists/*
@@ -97,8 +99,6 @@ RUN mkdir /docker
 
 COPY scripts/entrypoint.sh /docker/entrypoint.sh
 COPY scripts/run.sh        /docker/run.sh
-COPY scripts/es_indexer.sh /docker/es_indexer.sh
-COPY scripts/worker.sh     /docker/worker.sh
 
 COPY templates /docker/templates
 

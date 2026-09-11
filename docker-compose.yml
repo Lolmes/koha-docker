@@ -1,8 +1,39 @@
 ---
-version: '3'
+# koha-docker — one foreground process per container.
+#
+# The Koha image is reused by every service; each sets KOHA_SERVICE to pick the
+# single process it runs (see scripts/run.sh). There is no supervisord.
+#
+# The `init` service is a one-shot that creates the instance (DB, koha-create,
+# languages) and writes the shared health marker. Every runtime service waits
+# for `init` to complete successfully before starting.
+#
+# Search engine:
+#   - Elasticsearch (default): enable the `es-indexer` service (profile: es).
+#   - Zebra: enable the `zebra` + `zebra-indexer` services (profile: zebra).
+# Select with e.g. `docker compose --profile es up -d`.
+
+x-koha-image: &koha-image
+    image: registry.gitlab.com/koha-community/docker/koha-docker/koha:${KOHA_VERSION:-stable}
+
+x-koha-common: &koha-common
+    <<: *koha-image
+    env_file:
+        - .env
+    cap_add:
+        - ALL
+    volumes:
+        - ${INSTANCE_VOLUME:-inst-data}:/var/lib/koha:delegated
+        - ${ETC_VOLUME:-etc-data}:/etc/koha/sites:delegated
+    networks:
+        - kohanet
+    depends_on:
+        init:
+            condition: service_completed_successfully
+
 services:
     db:
-        image: mariadb:10.3
+        image: mariadb:11.4
         restart: always
         env_file:
             - .env
@@ -11,14 +42,18 @@ services:
         networks:
             - kohanet
         healthcheck:
-            test: ["CMD-SHELL", "mysql --user=${MYSQL_USER} --password=${MYSQL_PASSWORD} --host=${MYSQL_SERVER} koha_${KOHA_INSTANCE} -e 'select 1'"]
+            # MariaDB 11.x ships the `mariadb` client; the legacy `mysql` symlink
+            # may be absent, so prefer `mariadb` and fall back to `mysql`.
+            test: ["CMD-SHELL", "mariadb --user=${MYSQL_USER} --password=${MYSQL_PASSWORD} --host=${MYSQL_SERVER} koha_${KOHA_INSTANCE} -e 'select 1' || mysql --user=${MYSQL_USER} --password=${MYSQL_PASSWORD} --host=${MYSQL_SERVER} koha_${KOHA_INSTANCE} -e 'select 1'"]
             interval: 10s
             start_period: "2m"
             start_interval: "2s"
+
     es:
-        image: koha/elasticsearch-icu
+        image: koha/elasticsearch-icu:9
         environment:
             - cluster.name=docker-cluster
+            - discovery.type=single-node
             - bootstrap.memory_lock=true
             - xpack.security.enabled=false
             - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
@@ -33,82 +68,7 @@ services:
             interval: 10s
             start_period: "2m"
             start_interval: "2s"
-    apache2:
-        image: registry.gitlab.com/koha-community/docker/koha-docker/koha:${KOHA_VERSION:-stable}
-        restart: always
-        env_file:
-            - .env
-        depends_on:
-            koha:
-                condition: service_healthy
-        cap_add:
-            - ALL
-        environment:
-            USE_APACHE2: 1
-            USE_BACKEND: 0
-            USE_SIP: 0
-            USE_CRON: 0
-            USE_Z3950: 0
-        networks:
-            kohanet:
-                aliases:
-                    - "${KOHA_INTRANET_PREFIX}${KOHA_INSTANCE}${KOHA_INTRANET_SUFFIX}${KOHA_DOMAIN}"
-                    - "${KOHA_OPAC_PREFIX}${KOHA_INSTANCE}${KOHA_OPAC_SUFFIX}${KOHA_DOMAIN}"
-        ports:
-            - "8080:8080"
-            - "8081:8081"
-    cron:
-        image: registry.gitlab.com/koha-community/docker/koha-docker/koha:${KOHA_VERSION:-stable}
-        restart: always
-        env_file:
-            - .env
-        depends_on:
-            koha:
-                condition: service_healthy
-        environment:
-            USE_APACHE2: 0
-            USE_BACKEND: 0
-            USE_SIP: 0
-            USE_CRON: 1
-            USE_Z3950: 0
-        networks:
-            kohanet:
-    koha:
-        image: registry.gitlab.com/koha-community/docker/koha-docker/koha:${KOHA_VERSION:-stable}
-        depends_on:
-            db:
-                condition: service_started
-            memcached:
-                condition: service_healthy
-            es:
-                condition: service_healthy
-        cap_add:
-            - ALL
-        tmpfs:
-            - /cover_db
-            - /tmp
-        env_file:
-            - .env
-        environment:
-            USE_APACHE2: 0
-            USE_BACKEND: 1
-            USE_SIP: 0
-            USE_CRON: 0
-            USE_Z3950: 0
-        volumes:
-            - ${INSTANCE_VOLUME:-inst-data}:/var/lib/koha:delegated
-            - ${ETC_VOLIME:-etc-data}:/etc/koha/sites:delegated
-        ulimits:
-            nofile:
-                soft: 65536
-                hard: 65536
-        networks:
-            kohanet:
-        healthcheck:
-            test: ["CMD", "test", "-f", "/healthy"]
-            interval: 10s
-            start_period: "2m"
-            start_interval: "5s"
+
     memcached:
         image: memcached
         command: memcached -m 64m
@@ -119,9 +79,129 @@ services:
             interval: 10s
             start_period: "2m"
             start_interval: "5s"
+
+    # One-shot instance bootstrap. Creates DB/instance, installs languages,
+    # writes the shared health marker, then exits 0.
+    init:
+        <<: *koha-image
+        env_file:
+            - .env
+        cap_add:
+            - ALL
+        restart: "no"
+        environment:
+            KOHA_SERVICE: init
+        volumes:
+            - ${INSTANCE_VOLUME:-inst-data}:/var/lib/koha:delegated
+            - ${ETC_VOLUME:-etc-data}:/etc/koha/sites:delegated
+        networks:
+            - kohanet
+        depends_on:
+            db:
+                condition: service_started
+            memcached:
+                condition: service_healthy
+            es:
+                condition: service_healthy
+
+    # Plack/Starman application server (the OPAC/staff backend)
+    plack:
+        <<: *koha-common
+        restart: always
+        environment:
+            KOHA_SERVICE: plack
+        tmpfs:
+            - /tmp
+        ulimits:
+            nofile:
+                soft: 65536
+                hard: 65536
+
+    # Apache reverse proxy in front of Plack. Publishes the OPAC/staff ports.
+    apache:
+        <<: *koha-common
+        restart: always
+        environment:
+            KOHA_SERVICE: apache
+        depends_on:
+            init:
+                condition: service_completed_successfully
+            plack:
+                condition: service_started
+        networks:
+            kohanet:
+                aliases:
+                    - "${KOHA_INTRANET_PREFIX}${KOHA_INSTANCE}${KOHA_INTRANET_SUFFIX}${KOHA_DOMAIN}"
+                    - "${KOHA_OPAC_PREFIX}${KOHA_INSTANCE}${KOHA_OPAC_SUFFIX}${KOHA_DOMAIN}"
+        ports:
+            - "8080:8080"
+            - "8081:8081"
+
+    cron:
+        <<: *koha-common
+        restart: always
+        environment:
+            KOHA_SERVICE: cron
+
+    # Background jobs workers: one container per queue (default + long_tasks).
+    worker-default:
+        <<: *koha-common
+        restart: always
+        environment:
+            KOHA_SERVICE: worker
+            WORKER_QUEUE: default
+            WORKER_MAX_PROCESSES: ${WORKER_MAX_PROCESSES:-1}
+
+    worker-long-tasks:
+        <<: *koha-common
+        restart: always
+        environment:
+            KOHA_SERVICE: worker
+            WORKER_QUEUE: long_tasks
+            WORKER_MAX_PROCESSES: ${WORKER_MAX_PROCESSES:-1}
+
+    # --- Elasticsearch search backend (default) -----------------------------
+    es-indexer:
+        <<: *koha-common
+        restart: always
+        profiles: ["es"]
+        environment:
+            KOHA_SERVICE: es-indexer
+
+    # --- Zebra search backend (alternative) ---------------------------------
+    zebra:
+        <<: *koha-common
+        restart: always
+        profiles: ["zebra"]
+        environment:
+            KOHA_SERVICE: zebra
+
+    zebra-indexer:
+        <<: *koha-common
+        restart: always
+        profiles: ["zebra"]
+        environment:
+            KOHA_SERVICE: zebra-indexer
+
+    # --- Optional protocol services -----------------------------------------
+    sip:
+        <<: *koha-common
+        restart: always
+        profiles: ["sip"]
+        environment:
+            KOHA_SERVICE: sip
+
+    z3950:
+        <<: *koha-common
+        restart: always
+        profiles: ["z3950"]
+        environment:
+            KOHA_SERVICE: z3950
+
 volumes:
     db-data:
     inst-data:
     etc-data:
+
 networks:
     kohanet:
