@@ -99,18 +99,20 @@ services in `docker-compose.yml`.
 
 ## Maintained Koha versions
 
-Official images are built for every maintained Koha version. The version string
-maps to a component in the [Koha APT repository](https://debian.koha-community.org/koha/dists/):
+Official images are published for every maintained Koha version. Each build is
+driven by a release tag `vXX.YY.ZZ-N`; the minor version (`XX.YY`) maps to a
+component in the [Koha APT repository](https://debian.koha-community.org/koha/dists/):
 
-| Version | Role          | Built         |
-|---------|---------------|---------------|
-| 26.05   | stable        | automatic     |
-| 25.11   | oldstable     | on demand     |
-| 25.05   | oldoldstable  | on demand     |
-| 24.11   | maintained    | on demand     |
+| Version | Role         |
+|---------|--------------|
+| 26.05   | stable       |
+| 25.11   | oldstable    |
+| 25.05   | oldoldstable |
+| 24.11   | maintained   |
 
-The `stable` image tag always tracks the current stable version (26.05). See
-[Continuous integration](#continuous-integration) for how the matrix is built.
+The `stable` image tag always tracks the current stable version (26.05, set as
+`STABLE_VERSION` in the CI). See [Continuous integration](#continuous-integration)
+for the tag scheme and how images are published.
 
 ## Building
 
@@ -119,7 +121,7 @@ Building the image is fairly simple. For example, if you wanted to build an imag
 ```shell
 export KOHA_VERSION=26.05
 export FULL_KOHA_VERSION=26.05.05
-docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t koha/base:$FULL_KOHA_VERSION .
+docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t koha/koha:$FULL_KOHA_VERSION .
 ```
 
 The build process will set the Debian repository and pull the latest packages from the `$KOHA_VERSION`
@@ -132,7 +134,7 @@ The base image can be overridden (for example to build on Debian trixie) with th
 docker build \
     --build-arg KOHA_VERSION=26.05 \
     --build-arg BASE_IMAGE=debian:trixie \
-    -t koha/base:26.05-trixie .
+    -t koha/koha:26.05-trixie .
 ```
 
 You can specify a URL pointing to your own `koha-core` package, by using `$KOHA_COMMON_DEB_URL` variable
@@ -143,7 +145,7 @@ like this:
 export KOHA_COMMON_DEB_URL="https://custom.repo/koha/montgomery-v26.05.05-03/koha-core_26.05.05.montgomery.03-1_all.deb"
 export KOHA_VERSION=26.05
 export FULL_KOHA_VERSION="26.05.05.montgomery.03"
-docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t koha/base:$FULL_KOHA_VERSION .
+docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t koha/koha:$FULL_KOHA_VERSION .
 ```
 
 ### OPTIONAL: Only use custom packages
@@ -159,7 +161,7 @@ mkdir -p debs/
 cp some/path/*.deb debs/
 export KOHA_VERSION=26.05
 export FULL_KOHA_VERSION=26.05.05
-docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t koha/base:$FULL_KOHA_VERSION .
+docker build --build-arg KOHA_VERSION=$KOHA_VERSION -t koha/koha:$FULL_KOHA_VERSION .
 ```
 
 ## Continuous integration
@@ -169,28 +171,42 @@ The GitLab pipeline (`.gitlab-ci.yml`) builds **multi-architecture** images
 [koha-testing-docker](https://gitlab.com/koha-community/koha-testing-docker):
 instead of relying on slow QEMU emulation, each architecture is built natively
 on its own GitLab SaaS runner (`saas-linux-medium-amd64` /
-`saas-linux-medium-arm64`) and pushed with an arch-specific tag. A final
+`saas-linux-medium-arm64`) and pushed with an arch-specific staging tag. A final
 `manifest` stage stitches the per-arch tags into a single multi-arch manifest,
-published to both the GitLab registry and Docker Hub (`koha/base`).
+published to Docker Hub as **`koha/koha`**.
+
+The pipeline is driven by a Koha release tag of the form `vXX.YY.ZZ-N` (passed
+as `$KOHA_TAG`, defaulting to `$CI_COMMIT_TAG`), from which it derives three
+tags, following the community release convention:
+
+| Derived value        | Example      | Docker Hub tag | Nature    |
+|----------------------|--------------|----------------|-----------|
+| `KOHA_VERSION_FULL`  | `26.05.03-1` | `26.05.03-1`   | immutable |
+| `KOHA_VERSION_PATCH` | `26.05.03`   | `26.05.03`     | rolling   |
+| `KOHA_VERSION`       | `26.05`      | `26.05`        | rolling   |
+
+Koha uses the `-N` revision for post-release patches (`26.05.03-1`,
+`26.05.03-2`, ...), so the full tag is the reproducible, immutable one, while
+the patch and minor tags are rolling aliases. The build for the current stable
+release (`STABLE_VERSION` in the CI file) also updates the `stable` tag.
 
 The pipeline has two stages:
 
-1. **build** — `<version>-amd64` and `<version>-arm64` jobs build and push the
-   per-architecture images.
-2. **manifest** — `<version>-manifest` pulls both arch images, creates the
-   multi-arch manifest (`koha/base:<version>`), and — for the current stable
-   version — also publishes the `koha/base:stable` alias.
+1. **build** — `build-amd64` and `build-arm64` build each architecture natively
+   and push a per-arch staging tag to the GitLab registry.
+2. **manifest** — `manifest` pulls both arch images and publishes the
+   `koha/koha` multi-arch manifests (`26.05.03-1`, `26.05.03`, `26.05`, and
+   `stable` for the current stable release).
 
-The build matrix is over the maintained Koha versions. The current **stable**
-version (`STABLE_VERSION` in the CI file) builds automatically; the other
-maintained versions are wired as `when: manual` so they can be built on demand
-(and run automatically on scheduled pipelines). To add or roll versions, edit
-the matrix jobs and `STABLE_VERSION` in `.gitlab-ci.yml`.
+By default the image installs `koha-core` from the Koha apt repository for the
+minor version. The Dockerfile also supports a local `debs/` directory (see
+[Building](#building)); that path is available for the release pipeline to
+supply exact packages without changing this CI.
 
 The following CI/CD variables are expected:
 
 * `GITLAB_REGISTRY_USER` / `GITLAB_REGISTRY_TOKEN` — push to the GitLab registry.
-* `REGISTRY_USER` / `REGISTRY_PASSWORD` — push to Docker Hub (`koha/base`).
+* `REGISTRY_USER` / `REGISTRY_PASSWORD` — push to Docker Hub (`koha/koha`).
 
 ## How to use
 

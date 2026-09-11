@@ -3,15 +3,32 @@
 # Approach mirrors koha-testing-docker (KTD): instead of slow QEMU emulation,
 # each architecture is built natively on its own GitLab SaaS runner and pushed
 # with an arch-specific tag. A final `manifest` stage stitches the per-arch
-# tags into a single multi-arch manifest.
+# tags into a single multi-arch manifest published to Docker Hub as koha/koha.
 #
-# The build matrix here is over the *maintained Koha versions* rather than over
-# Debian distros (KTD's axis). Each version is a short component in the Koha APT
-# repo (e.g. `26.05`) and is passed to the Dockerfile via --build-arg.
+# Versioning / tags
+# -----------------
+# Builds are driven by an explicit Koha tag in the form `vXX.YY.ZZ-N`
+# (e.g. v26.05.03-1), passed as $KOHA_TAG (defaults to $CI_COMMIT_TAG). From it
+# we derive, following the same convention as the community release pipeline:
+#
+#   KOHA_VERSION_FULL = 26.05.03-1   (tag minus leading 'v')  -> revision tag
+#   KOHA_VERSION_PATCH = 26.05.03    (drop the -N revision)    -> patch tag
+#   KOHA_VERSION = 26.05             (major.minor)             -> minor alias +
+#                                                                 apt component
+#
+# koha/koha is then published with all three tags, plus `stable` for the
+# current stable release (STABLE_VERSION). Koha uses the -N revision for
+# post-release patches (26.05.03-1, 26.05.03-2, ...), so the full tag is the
+# reproducible, immutable one; 26.05.03 and 26.05 are rolling aliases.
+#
+# Source of packages: by default the image installs koha-core from the Koha apt
+# repository for $KOHA_VERSION. The Dockerfile also supports a local debs/
+# directory (used by the release pipeline); that path is intentionally left
+# available here without being depended upon.
 #
 # Registries:
-#   - $CI_REGISTRY_IMAGE  : GitLab container registry (arch tags + manifests)
-#   - koha/base           : Docker Hub (public multi-arch manifests)
+#   - $CI_REGISTRY_IMAGE : GitLab container registry (per-arch staging tags)
+#   - koha/koha          : Docker Hub (public multi-arch manifests)
 
 image: docker:29.0.1-cli
 
@@ -26,21 +43,31 @@ variables:
   DOCKER_HOST: tcp://docker:2375
   DOCKER_DRIVER: overlay2
   FF_NETWORK_PER_BUILD: 1
-  # Docker Hub namespace for the published multi-arch images.
-  DOCKERHUB_IMAGE: koha/base
+  # Docker Hub repository for the published multi-arch images.
+  DOCKERHUB_IMAGE: koha/koha
+  # Current stable Koha release. The build for this version also updates the
+  # `stable` tag. Update at each release cycle.
+  STABLE_VERSION: "26.05"
 
 before_script:
-  # GitLab registry (arch tags live here between build and manifest stages)
+  # Derive version strings from the Koha tag (vXX.YY.ZZ-N).
+  - export KOHA_TAG="${KOHA_TAG:-$CI_COMMIT_TAG}"
+  - |
+    if [ -z "${KOHA_TAG}" ]; then
+      echo "KOHA_TAG (or CI_COMMIT_TAG) must be set, e.g. v26.05.03-1" >&2
+      exit 1
+    fi
+  - export KOHA_VERSION_FULL=$(echo "$KOHA_TAG" | sed 's/^v//')
+  - export KOHA_VERSION_PATCH=$(echo "$KOHA_VERSION_FULL" | sed 's/-[0-9]*$//')
+  - export KOHA_VERSION=$(echo "$KOHA_TAG" | awk -F'[v.-]' '{print $2 "." $3}')
+  - echo "KOHA_TAG=${KOHA_TAG} FULL=${KOHA_VERSION_FULL} PATCH=${KOHA_VERSION_PATCH} MINOR=${KOHA_VERSION}"
+  # Registries
   - echo "$GITLAB_REGISTRY_TOKEN" | docker login -u "$GITLAB_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-  # Docker Hub (final public manifests)
   - echo "$REGISTRY_PASSWORD" | docker login -u "$REGISTRY_USER" --password-stdin
 
 # ---------------------------------------------------------------------------
-# Build templates: one native job per architecture.
-#
-# Each concrete job sets KOHA_VERSION (short component, e.g. 26.05). The job
-# pushes an arch-specific tag to the GitLab registry:
-#   $CI_REGISTRY_IMAGE:<KOHA_VERSION>-<arch>
+# Build templates: one native job per architecture. Each pushes a per-arch
+# staging tag (keyed by the full version) to the GitLab registry.
 # ---------------------------------------------------------------------------
 .build-amd64:
   stage: build
@@ -49,7 +76,7 @@ before_script:
     - docker build --platform linux/amd64
       --build-arg KOHA_VERSION=${KOHA_VERSION}
       --build-arg BASE_IMAGE=${BASE_IMAGE:-debian:bookworm}
-      --tag $CI_REGISTRY_IMAGE:${KOHA_VERSION}-amd64
+      --tag $CI_REGISTRY_IMAGE:${KOHA_VERSION_FULL}-amd64
       --push .
 
 .build-arm64:
@@ -59,154 +86,76 @@ before_script:
     - docker build --platform linux/arm64/v8
       --build-arg KOHA_VERSION=${KOHA_VERSION}
       --build-arg BASE_IMAGE=${BASE_IMAGE:-debian:bookworm}
-      --tag $CI_REGISTRY_IMAGE:${KOHA_VERSION}-arm64
+      --tag $CI_REGISTRY_IMAGE:${KOHA_VERSION_FULL}-arm64
       --push .
 
 # ---------------------------------------------------------------------------
-# Manifest template: pull the per-arch images, publish a multi-arch manifest to
-# both the GitLab registry and Docker Hub. Temporary Docker Hub arch tags are
-# pushed (manifests can only reference pushed images) and cleaned up afterwards.
+# Manifest template: pull the per-arch images and publish multi-arch manifests
+# to Docker Hub under koha/koha with the full, patch and minor tags (plus
+# `stable` for the current stable release). Docker Hub requires the referenced
+# per-arch images to be pushed, so temporary arch tags are pushed and cleaned up.
 # ---------------------------------------------------------------------------
 .create-manifest:
   stage: manifest
   script:
-    # Pull the arch images produced by the build stage
-    - docker pull $CI_REGISTRY_IMAGE:${KOHA_VERSION}-amd64
-    - docker pull $CI_REGISTRY_IMAGE:${KOHA_VERSION}-arm64
+    - docker pull $CI_REGISTRY_IMAGE:${KOHA_VERSION_FULL}-amd64
+    - docker pull $CI_REGISTRY_IMAGE:${KOHA_VERSION_FULL}-arm64
 
-    # --- GitLab registry multi-arch manifest ---
-    - docker manifest create $CI_REGISTRY_IMAGE:${KOHA_VERSION}
-        $CI_REGISTRY_IMAGE:${KOHA_VERSION}-amd64
-        $CI_REGISTRY_IMAGE:${KOHA_VERSION}-arm64
-    - docker manifest push $CI_REGISTRY_IMAGE:${KOHA_VERSION}
+    # Temporary per-arch tags on Docker Hub (manifests can only reference pushed images)
+    - docker tag $CI_REGISTRY_IMAGE:${KOHA_VERSION_FULL}-amd64 $DOCKERHUB_IMAGE:temp-${KOHA_VERSION_FULL}-amd64-${CI_PIPELINE_ID}
+    - docker tag $CI_REGISTRY_IMAGE:${KOHA_VERSION_FULL}-arm64 $DOCKERHUB_IMAGE:temp-${KOHA_VERSION_FULL}-arm64-${CI_PIPELINE_ID}
+    - docker push $DOCKERHUB_IMAGE:temp-${KOHA_VERSION_FULL}-amd64-${CI_PIPELINE_ID}
+    - docker push $DOCKERHUB_IMAGE:temp-${KOHA_VERSION_FULL}-arm64-${CI_PIPELINE_ID}
 
-    # --- Docker Hub multi-arch manifest ---
-    # Push temporary per-arch tags to Docker Hub
-    - docker tag $CI_REGISTRY_IMAGE:${KOHA_VERSION}-amd64 $DOCKERHUB_IMAGE:temp-${KOHA_VERSION}-amd64-${CI_PIPELINE_ID}
-    - docker tag $CI_REGISTRY_IMAGE:${KOHA_VERSION}-arm64 $DOCKERHUB_IMAGE:temp-${KOHA_VERSION}-arm64-${CI_PIPELINE_ID}
-    - docker push $DOCKERHUB_IMAGE:temp-${KOHA_VERSION}-amd64-${CI_PIPELINE_ID}
-    - docker push $DOCKERHUB_IMAGE:temp-${KOHA_VERSION}-arm64-${CI_PIPELINE_ID}
+    # Publish a multi-arch manifest for each tag: full (immutable), patch, minor.
+    - |
+      for tag in "${KOHA_VERSION_FULL}" "${KOHA_VERSION_PATCH}" "${KOHA_VERSION}"; do
+        docker manifest create "${DOCKERHUB_IMAGE}:${tag}" \
+          "$DOCKERHUB_IMAGE:temp-${KOHA_VERSION_FULL}-amd64-${CI_PIPELINE_ID}" \
+          "$DOCKERHUB_IMAGE:temp-${KOHA_VERSION_FULL}-arm64-${CI_PIPELINE_ID}"
+        docker manifest push "${DOCKERHUB_IMAGE}:${tag}"
+      done
 
-    # Version manifest (e.g. koha/base:26.05)
-    - docker manifest create $DOCKERHUB_IMAGE:${KOHA_VERSION}
-        $DOCKERHUB_IMAGE:temp-${KOHA_VERSION}-amd64-${CI_PIPELINE_ID}
-        $DOCKERHUB_IMAGE:temp-${KOHA_VERSION}-arm64-${CI_PIPELINE_ID}
-    - docker manifest push $DOCKERHUB_IMAGE:${KOHA_VERSION}
-
-    # If this version is the current stable, also publish the `stable` alias
+    # `stable` alias for the current stable release
     - |
       if [ "${KOHA_VERSION}" = "${STABLE_VERSION}" ]; then
-        docker manifest create $DOCKERHUB_IMAGE:stable \
-          $DOCKERHUB_IMAGE:temp-${KOHA_VERSION}-amd64-${CI_PIPELINE_ID} \
-          $DOCKERHUB_IMAGE:temp-${KOHA_VERSION}-arm64-${CI_PIPELINE_ID}
-        docker manifest push $DOCKERHUB_IMAGE:stable
-
-        docker manifest create $CI_REGISTRY_IMAGE:stable \
-          $CI_REGISTRY_IMAGE:${KOHA_VERSION}-amd64 \
-          $CI_REGISTRY_IMAGE:${KOHA_VERSION}-arm64
-        docker manifest push $CI_REGISTRY_IMAGE:stable
+        docker manifest create "${DOCKERHUB_IMAGE}:stable" \
+          "$DOCKERHUB_IMAGE:temp-${KOHA_VERSION_FULL}-amd64-${CI_PIPELINE_ID}" \
+          "$DOCKERHUB_IMAGE:temp-${KOHA_VERSION_FULL}-arm64-${CI_PIPELINE_ID}"
+        docker manifest push "${DOCKERHUB_IMAGE}:stable"
       fi
 
     # Clean up temporary Docker Hub arch tags
     - docker run --rm lumir/remove-dockerhub-tag
         --user "$REGISTRY_USER" --password "$REGISTRY_PASSWORD"
-        $DOCKERHUB_IMAGE:temp-${KOHA_VERSION}-amd64-${CI_PIPELINE_ID} || true
+        $DOCKERHUB_IMAGE:temp-${KOHA_VERSION_FULL}-amd64-${CI_PIPELINE_ID} || true
     - docker run --rm lumir/remove-dockerhub-tag
         --user "$REGISTRY_USER" --password "$REGISTRY_PASSWORD"
-        $DOCKERHUB_IMAGE:temp-${KOHA_VERSION}-arm64-${CI_PIPELINE_ID} || true
+        $DOCKERHUB_IMAGE:temp-${KOHA_VERSION_FULL}-arm64-${CI_PIPELINE_ID} || true
 
 # ===========================================================================
-# Maintained Koha versions
+# Jobs
 #
-# Update this list at each Koha release cycle:
-#   26.05 -> stable       25.11 -> oldstable
-#   25.05 -> oldoldstable 24.11 -> maintained LTS-ish
-#
-# `STABLE_VERSION` controls which build also gets the `stable` tag alias.
-# Non-stable versions are marked `when: manual` so they are built on demand
-# (they still run automatically on scheduled pipelines).
+# Builds trigger on a Koha release tag (vXX.YY.ZZ-N). The per-arch builds run
+# in parallel; the manifest job stitches and publishes them.
 # ===========================================================================
-variables:
-  STABLE_VERSION: "26.05"
-
-## ---- 26.05 (stable) --------------------------------------------------------
-26.05-amd64:
+build-amd64:
   extends: .build-amd64
-  variables:
-    KOHA_VERSION: "26.05"
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$/'
+    - if: '$KOHA_TAG'
 
-26.05-arm64:
+build-arm64:
   extends: .build-arm64
-  variables:
-    KOHA_VERSION: "26.05"
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$/'
+    - if: '$KOHA_TAG'
 
-26.05-manifest:
+manifest:
   extends: .create-manifest
-  variables:
-    KOHA_VERSION: "26.05"
   needs:
-    - 26.05-amd64
-    - 26.05-arm64
-
-## ---- 25.11 (oldstable) -----------------------------------------------------
-25.11-amd64:
-  extends: .build-amd64
-  variables:
-    KOHA_VERSION: "25.11"
-  when: manual
-
-25.11-arm64:
-  extends: .build-arm64
-  variables:
-    KOHA_VERSION: "25.11"
-  when: manual
-
-25.11-manifest:
-  extends: .create-manifest
-  variables:
-    KOHA_VERSION: "25.11"
-  needs:
-    - 25.11-amd64
-    - 25.11-arm64
-
-## ---- 25.05 (oldoldstable) --------------------------------------------------
-25.05-amd64:
-  extends: .build-amd64
-  variables:
-    KOHA_VERSION: "25.05"
-  when: manual
-
-25.05-arm64:
-  extends: .build-arm64
-  variables:
-    KOHA_VERSION: "25.05"
-  when: manual
-
-25.05-manifest:
-  extends: .create-manifest
-  variables:
-    KOHA_VERSION: "25.05"
-  needs:
-    - 25.05-amd64
-    - 25.05-arm64
-
-## ---- 24.11 -----------------------------------------------------------------
-24.11-amd64:
-  extends: .build-amd64
-  variables:
-    KOHA_VERSION: "24.11"
-  when: manual
-
-24.11-arm64:
-  extends: .build-arm64
-  variables:
-    KOHA_VERSION: "24.11"
-  when: manual
-
-24.11-manifest:
-  extends: .create-manifest
-  variables:
-    KOHA_VERSION: "24.11"
-  needs:
-    - 24.11-amd64
-    - 24.11-arm64
+    - build-amd64
+    - build-arm64
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$/'
+    - if: '$KOHA_TAG'
