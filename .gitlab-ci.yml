@@ -83,7 +83,8 @@ before_script:
     # install: koha-core (docker-oriented metapackage) and its koha-l10n dep.
     # We deliberately do NOT extract koha-common/koha-full, which would drag in
     # rabbitmq/apache2/idzebra as hard deps and defeat the koha-core design.
-    - curl -fsSL -o koha-debs.tgz
+    # (wget is the busybox one from the docker:*-cli image; it has no curl.)
+    - wget -O koha-debs.tgz
       "https://debian.koha-community.org/koha/debs/koha-debs_${KOHA_VERSION_FULL}.tgz"
     - mkdir -p debs
     - tar xzf koha-debs.tgz -C debs
@@ -103,7 +104,8 @@ before_script:
     # install: koha-core (docker-oriented metapackage) and its koha-l10n dep.
     # We deliberately do NOT extract koha-common/koha-full, which would drag in
     # rabbitmq/apache2/idzebra as hard deps and defeat the koha-core design.
-    - curl -fsSL -o koha-debs.tgz
+    # (wget is the busybox one from the docker:*-cli image; it has no curl.)
+    - wget -O koha-debs.tgz
       "https://debian.koha-community.org/koha/debs/koha-debs_${KOHA_VERSION_FULL}.tgz"
     - mkdir -p debs
     - tar xzf koha-debs.tgz -C debs
