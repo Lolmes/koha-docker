@@ -21,10 +21,16 @@
 # post-release patches (26.05.03-1, 26.05.03-2, ...), so the full tag is the
 # reproducible, immutable one; 26.05.03 and 26.05 are rolling aliases.
 #
-# Source of packages: by default the image installs koha-core from the Koha apt
-# repository for $KOHA_VERSION. The Dockerfile also supports a local debs/
-# directory (used by the release pipeline); that path is intentionally left
-# available here without being depended upon.
+# Source of packages: each build installs the exact packages for its release
+# from the pinned per-release tarball published at
+#   https://debian.koha-community.org/koha/debs/koha-debs_<KOHA_VERSION_FULL>.tgz
+# (e.g. koha-debs_26.05.03-1.tgz). Each build job downloads that tarball and
+# extracts only koha-core + koha-l10n into a local debs/ directory, which the
+# Dockerfile then installs (its remaining Perl deps resolve from the base/Koha
+# repos). This pins the Koha packages to the immutable release tag rather than
+# tracking the rolling minor APT component. koha-common/koha-full are shipped in
+# the same tarball but intentionally NOT extracted, so rabbitmq/apache2/idzebra
+# are not dragged in as hard deps (see the koha-core note in the Dockerfile).
 #
 # Registries:
 #   - $CI_REGISTRY_IMAGE : GitLab container registry (per-arch staging tags)
@@ -73,6 +79,16 @@ before_script:
   stage: build
   tags: [saas-linux-medium-amd64]
   script:
+    # Fetch the pinned per-release deb tarball and stage only the packages we
+    # install: koha-core (docker-oriented metapackage) and its koha-l10n dep.
+    # We deliberately do NOT extract koha-common/koha-full, which would drag in
+    # rabbitmq/apache2/idzebra as hard deps and defeat the koha-core design.
+    - curl -fsSL -o koha-debs.tgz
+      "https://debian.koha-community.org/koha/debs/koha-debs_${KOHA_VERSION_FULL}.tgz"
+    - mkdir -p debs
+    - tar xzf koha-debs.tgz -C debs
+      "./koha-core_${KOHA_VERSION_FULL}_all.deb"
+      "./koha-l10n_${KOHA_VERSION_FULL}_all.deb"
     - docker build --platform linux/amd64
       --build-arg KOHA_VERSION=${KOHA_VERSION}
       --build-arg BASE_IMAGE=${BASE_IMAGE:-debian:bookworm}
@@ -83,6 +99,16 @@ before_script:
   stage: build
   tags: [saas-linux-medium-arm64]
   script:
+    # Fetch the pinned per-release deb tarball and stage only the packages we
+    # install: koha-core (docker-oriented metapackage) and its koha-l10n dep.
+    # We deliberately do NOT extract koha-common/koha-full, which would drag in
+    # rabbitmq/apache2/idzebra as hard deps and defeat the koha-core design.
+    - curl -fsSL -o koha-debs.tgz
+      "https://debian.koha-community.org/koha/debs/koha-debs_${KOHA_VERSION_FULL}.tgz"
+    - mkdir -p debs
+    - tar xzf koha-debs.tgz -C debs
+      "./koha-core_${KOHA_VERSION_FULL}_all.deb"
+      "./koha-l10n_${KOHA_VERSION_FULL}_all.deb"
     - docker build --platform linux/arm64/v8
       --build-arg KOHA_VERSION=${KOHA_VERSION}
       --build-arg BASE_IMAGE=${BASE_IMAGE:-debian:bookworm}

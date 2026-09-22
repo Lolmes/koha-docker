@@ -65,7 +65,7 @@ RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
             echo "[INFO] === ^^^ ===" ; \
             apt-get update \
               && apt-get install -y \
-                /debs/*.deb \
+                $(ls /debs/*.deb | grep -Ev '/(koha-common|koha-full)_') \
         ; else \
             echo "[INFO] === Installing from the Debian repo" ; \
             apt-get update \
