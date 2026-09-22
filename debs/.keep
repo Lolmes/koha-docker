@@ -1,0 +1,3 @@
+# Placeholder so the debs/ directory always exists in the build context.
+# CI extracts the pinned koha-debs tarball (koha-core + koha-l10n) here; the
+# Dockerfile COPYs this directory to /debs and installs any *.deb it finds.

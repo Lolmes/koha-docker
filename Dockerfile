@@ -56,10 +56,16 @@ RUN if [ "${PKG_URL}" = "https://debian.koha-community.org/koha" ]; then \
         echo "deb ${PKG_URL} ${KOHA_VERSION} main" | tee /etc/apt/sources.list.d/koha.list \
     ; fi
 
+# Stage any locally-provided packages. The CI extracts the pinned per-release
+# koha-debs tarball (koha-core + koha-l10n) into ./debs; a committed .keep keeps
+# the directory present so this COPY also works for plain local builds with no
+# extra debs. See the install step below for how it is used.
+COPY debs /debs/
+
 # Install Koha (koha-core metapackage; see note above)
 RUN echo ${KOHA_COMMON_DEB_URL}
 RUN if [ -z "${KOHA_COMMON_DEB_URL}" ]; then \
-        if [ -d "/debs" ]; then \
+        if ls /debs/*.deb >/dev/null 2>&1; then \
             echo "[INFO] === Installing from debs/" ; \
             ls /debs ; \
             echo "[INFO] === ^^^ ===" ; \
