@@ -14,7 +14,10 @@
 # Select with e.g. `docker compose --profile es up -d`.
 
 x-koha-image: &koha-image
-    image: registry.gitlab.com/koha-community/docker/koha-docker/koha:${KOHA_VERSION:-stable}
+    # Published multi-arch image (amd64+arm64) on Docker Hub. Clean version tags
+    # (26.05, 25.11, ..., and `stable`) are only published here; the GitLab
+    # registry holds per-arch staging tags used internally by CI.
+    image: koha/koha:${KOHA_VERSION:-stable}
 
 x-koha-common: &koha-common
     <<: *koha-image
