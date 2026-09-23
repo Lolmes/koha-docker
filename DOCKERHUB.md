@@ -38,9 +38,17 @@ Pin the immutable `XX.YY.ZZ-N` tag for reproducible deployments.
 
 ## Quick start
 
+Pull the image (multi-arch: amd64 + arm64):
+
+```bash
+docker pull koha/koha:26.05      # or 25.11, 25.05, 24.11, or `stable`
+```
+
 Koha is a multi-service application (app server + database + search + Apache
 proxy + workers). The recommended way to run it is with the Compose stack from
-the project repository, which wires all the services together:
+the project repository, which wires all the services together (the Compose
+file references `koha/koha:${KOHA_VERSION}`, so set `KOHA_VERSION` to the tag
+you want):
 
 ```bash
 git clone https://gitlab.com/koha-community/docker/koha-docker.git --depth 1 --branch main
