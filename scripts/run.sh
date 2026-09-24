@@ -212,7 +212,7 @@ EOF
     }
     for i in $(koha-translate -l); do
         if ! lang_requested "$i"; then
-            [ "$i" != "en" ] && { log "Removing language $i"; koha-translate -r "$i"; }
+            [ "$i" != "en" ] && { log "Removing language $i"; koha-translate -r "$i" || log "WARNING: failed to remove language '$i'; continuing"; }
         fi
     done
     if [ -n "${KOHA_LANGS:-}" ]; then
@@ -228,7 +228,10 @@ EOF
                 continue
             fi
             log "Installing language $i"
-            koha-translate -i "$i"
+            # Best effort: a failed extra-language install must not abort init
+            # (set -e is on) and block every runtime service. `en` is always
+            # present, so a missing translation only degrades localisation.
+            koha-translate -i "$i" || log "WARNING: failed to install language '$i'; continuing"
         done
     fi
 
