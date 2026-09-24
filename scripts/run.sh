@@ -202,20 +202,33 @@ EOF
     # keeps this sourced from Koha's own tooling.
     koha-create-dirs "${KOHA_INSTANCE}" || true
 
-    # Languages
+    # Languages. KOHA_LANGS is a space-separated list of Koha locale codes
+    # (e.g. "es-ES fr-FR"); empty means keep only the always-present `en`.
+    # Match codes exactly: a substring/word match would treat `es` as matching
+    # `es-ES` (the hyphen is a word boundary), so use exact token comparison.
+    lang_requested() {
+        # $1 = code; succeeds if $1 is exactly one of the KOHA_LANGS tokens.
+        case " ${KOHA_LANGS:-} " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+    }
     for i in $(koha-translate -l); do
-        if [ -z "${KOHA_LANGS:-}" ] || ! echo "${KOHA_LANGS}" | grep -q -w "$i"; then
+        if ! lang_requested "$i"; then
             [ "$i" != "en" ] && { log "Removing language $i"; koha-translate -r "$i"; }
         fi
     done
     if [ -n "${KOHA_LANGS:-}" ]; then
-        local installed
+        local installed available
         installed=$(koha-translate -l)
+        available=$(koha-translate -l -a)
         for i in ${KOHA_LANGS}; do
-            if ! echo "${installed}" | grep -q -w "$i"; then
-                log "Installing language $i"
-                koha-translate -i "$i"
+            if echo "${installed}" | grep -Fxq "$i"; then
+                continue
             fi
+            if ! echo "${available}" | grep -Fxq "$i"; then
+                log "WARNING: language '$i' is not a valid Koha language code (expected e.g. es-ES); skipping. Available: $(echo ${available} | tr '\n' ' ')"
+                continue
+            fi
+            log "Installing language $i"
+            koha-translate -i "$i"
         done
     fi
 
