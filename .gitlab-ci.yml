@@ -11,9 +11,9 @@
 # in one of two forms:
 #
 #   vXX.YY.ZZ-N            a Koha release (docker build level 1)
-#   vXX.YY.ZZ-N~buildD     docker rebuild D of the same Koha release
+#   vXX.YY.ZZ-N-buildD     docker rebuild D of the same Koha release
 #
-# The ~buildD suffix is a koha-docker-only build level: it lets us ship a new
+# The -buildD suffix is a koha-docker-only build level: it lets us ship a new
 # image over an unchanged Koha release (a Dockerfile/run.sh change, say) without
 # colliding with Koha's own -N package revision. From the tag we derive:
 #
@@ -21,7 +21,7 @@
 #                                          URL and the release rolling alias
 #   DOCKER_BUILD       = 1 | 2 | ...       docker rebuild level (default 1)
 #   KOHA_IMAGE_FULL    = 26.05.03-1        immutable image tag (build 1), or
-#                        26.05.03-1-build2 for rebuilds (~ is invalid in a tag)
+#                        26.05.03-1-build2 for rebuilds (~ is invalid in git/Docker tags, so we use -build)
 #   KOHA_VERSION_PATCH = 26.05.03          patch rolling alias
 #   KOHA_VERSION       = 26.05             minor rolling alias + apt component
 #
@@ -69,23 +69,23 @@ variables:
 before_script:
   # Derive version strings from the tag. Two accepted forms:
   #   vXX.YY.ZZ-N            (a Koha release; docker build level 1)
-  #   vXX.YY.ZZ-N~buildD     (a docker rebuild D of the same Koha release)
-  # The ~buildD part is a koha-docker-only build level: it lets us ship a new
+  #   vXX.YY.ZZ-N-buildD     (a docker rebuild D of the same Koha release)
+  # The -buildD part is a koha-docker-only build level: it lets us ship a new
   # image over an unchanged Koha release (e.g. a Dockerfile/run.sh fix) without
   # colliding with Koha's own -N package revision. It never leaks into the
   # tarball URL (which is keyed on the Koha release only).
   - export KOHA_TAG="${KOHA_TAG:-$CI_COMMIT_TAG}"
   - |
     if [ -z "${KOHA_TAG}" ]; then
-      echo "KOHA_TAG (or CI_COMMIT_TAG) must be set, e.g. v26.05.03-1 or v26.05.03-1~build2" >&2
+      echo "KOHA_TAG (or CI_COMMIT_TAG) must be set, e.g. v26.05.03-1 or v26.05.03-1-build2" >&2
       exit 1
     fi
   # Strip leading 'v'. VERSION_FULL is the Koha release only (drives the deb
   # tarball URL and the Koha-release rolling alias); DOCKER_BUILD is the
-  # docker-side rebuild level (default 1 when no ~buildD suffix is present).
-  - export KOHA_RELEASE=$(echo "$KOHA_TAG" | sed -e 's/^v//' -e 's/~build[0-9]*$//')
+  # docker-side rebuild level (default 1 when no -buildD suffix is present).
+  - export KOHA_RELEASE=$(echo "$KOHA_TAG" | sed -e 's/^v//' -e 's/-build[0-9]*$//')
   - export KOHA_VERSION_FULL="${KOHA_RELEASE}"
-  - export DOCKER_BUILD=$(echo "$KOHA_TAG" | sed -n 's/.*~build\([0-9][0-9]*\)$/\1/p')
+  - export DOCKER_BUILD=$(echo "$KOHA_TAG" | sed -n 's/.*-build\([0-9][0-9]*\)$/\1/p')
   - export DOCKER_BUILD="${DOCKER_BUILD:-1}"
   # Immutable image tag: append -buildD only for rebuilds (>1) so the first
   # build of a release keeps the plain XX.YY.ZZ-N tag. (~ is invalid in a
@@ -210,7 +210,7 @@ before_script:
 build-amd64:
   extends: .build-amd64
   rules:
-    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(~build[0-9]+)?$/'
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(-build[0-9]+)?$/'
       when: always
     - if: '$KOHA_TAG'
       when: always
@@ -218,7 +218,7 @@ build-amd64:
 build-arm64:
   extends: .build-arm64
   rules:
-    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(~build[0-9]+)?$/'
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(-build[0-9]+)?$/'
       when: always
     - if: '$KOHA_TAG'
       when: always
@@ -229,7 +229,7 @@ manifest:
     - build-amd64
     - build-arm64
   rules:
-    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(~build[0-9]+)?$/'
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+(-build[0-9]+)?$/'
       when: always
     - if: '$KOHA_TAG'
       when: always
