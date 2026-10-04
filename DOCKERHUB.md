@@ -121,20 +121,26 @@ Configuration is entirely environment-variable driven. Common variables:
 | `KOHA_LANGS`                      | (none)                 | Extra languages to install (e.g. `es-ES fr-FR`)     |
 | `OVERRIDE_SYSPREF_SearchEngine`   | `Elasticsearch`        | Search backend (`Elasticsearch` or `Zebra`)         |
 | `ELASTICSEARCH_SERVER`            | `es:9200`              | Elasticsearch host:port written into `koha-conf.xml`|
-| `MYSQL_SERVER`                    | `db`                   | Database host                                       |
-| `MYSQL_DATABASE`                  | `koha_kohadev`         | Database name                                       |
-| `MYSQL_USER` / `MYSQL_PASSWORD`   | `koha_kohadev` / ...   | Database credentials                                |
+| `DB_SERVER`                       | `db`                   | Database host (backend-agnostic)                    |
+| `DB_NAME`                         | `koha_kohadev`         | Database name                                       |
+| `DB_USER` / `DB_PASSWORD`         | `koha_kohadev` / ...   | Database credentials                                |
+| `DB_ROOT_USER` / `DB_ROOT_PASSWORD` | `root` / ...         | Privileged credentials used to create the instance DB |
 | `WORKER_MAX_PROCESSES`            | `1`                    | Per-worker background job concurrency               |
 
 Any Koha system preference can be seeded at instance creation with an
 `OVERRIDE_SYSPREF_<PrefName>` variable.
+
+Database configuration is **backend-agnostic**: the `DB_*` variables above are
+mapped to the database image's own native variables (`MARIADB_*` / `MYSQL_*`)
+only at the `db` service in `docker-compose.yml`, so switching the DB image does
+not change the stack's env contract.
 
 See the
 [default environment file](https://gitlab.com/koha-community/docker/koha-docker/-/raw/main/env/defaults.env)
 for the complete, documented list (including all SIP2 account/library options).
 
 > **Security note:** the defaults above are development values. Always override
-> credentials (`KOHA_PASS`, `MYSQL_*`) before exposing an instance.
+> credentials (`KOHA_PASS`, `DB_*`) before exposing an instance.
 
 ## Notes on the image
 

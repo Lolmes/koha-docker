@@ -104,9 +104,24 @@ export KOHA_INTRANET_PORT=${KOHA_INTRANET_PORT:-8081}
 export KOHA_OPAC_PORT=${KOHA_OPAC_PORT:-8080}
 export USE_MEMCACHED=${USE_MEMCACHED:-yes}
 export MEMCACHED_SERVERS=${MEMCACHED_SERVERS:-memcached:11211}
-export MYSQL_SERVER=${MYSQL_SERVER:-db}
-export MYSQL_PASSWORD=${MYSQL_PASSWORD:-$(pwgen -s 15 1)}
-export MYSQL_ROOT_USER=${MYSQL_ROOT_USER:-root}
+
+# ---------------------------------------------------------------------------
+# Database configuration (backend-agnostic).
+#
+# Our configuration contract uses backend-neutral DB_* variables so the compose
+# config is not tied to a specific engine's env names (MariaDB and MySQL images,
+# and other projects, diverge: MYSQL_*, MARIADB_*, ...). The mapping to the DB
+# image's own native variables happens only at the `db` service boundary in
+# docker-compose.yml, not here.
+export DB_SERVER=${DB_SERVER:-db}
+export DB_PASSWORD=${DB_PASSWORD:-$(pwgen -s 15 1)}
+export DB_ROOT_USER=${DB_ROOT_USER:-root}
+export DB_ROOT_PASSWORD=${DB_ROOT_PASSWORD:-}
+# The instance DB name/user are always derived from the instance name
+# (koha_<instance>), but expose DB_NAME/DB_USER for completeness/overrides and
+# for the healthcheck/aliases to reference a single canonical source.
+export DB_NAME=${DB_NAME:-koha_${KOHA_INSTANCE}}
+export DB_USER=${DB_USER:-koha_${KOHA_INSTANCE}}
 export ZEBRA_MARC_FORMAT=${ZEBRA_MARC_FORMAT:-marc21}
 export KOHA_LIB_SHARE=${KOHA_LIB_SHARE:-/tmp/libshare}
 export KOHA_PLACK_NAME=${KOHA_PLACK_NAME:-koha}
@@ -169,6 +184,95 @@ wait_for_healthy() {
     done
 }
 
+# ---------------------------------------------------------------------------
+# "Instance installed" gating for DB-backed roles.
+#
+# Koha instance creation has two stages:
+#   1. `koha-create` (the init role) writes the config files and an EMPTY
+#      database.
+#   2. the operator completes the Koha web installer / onboarding wizard, which
+#      loads the schema and data.
+#
+# Until stage 2 is done the `systempreferences` table does not exist, so every
+# DB-backed daemon (workers, es-indexer, zebra-indexer, SIP, ...) would start
+# against an empty DB and crash-loop on "Table '...systempreferences' doesn't
+# exist". This image follows the manual-onboarding model, so those roles WAIT
+# for the install to complete instead of erroring.
+#
+# Two conditions are deliberately kept distinct (they look identical to a naive
+# "can I read a syspref?" check, but mean very different things):
+#   - db_reachable        : the database server answers at all. If it does not,
+#                           the problem is infrastructure (DB down / wrong
+#                           creds / network), NOT a missing install.
+#   - db_schema_installed : the DB is reachable AND the Koha installer has run
+#                           (the `Version` syspref -- Koha's own "installer
+#                           finished" flag -- is present).
+# Separating them lets us log the right reason and avoid telling the operator to
+# "complete the web installer" when the DB is simply unreachable.
+
+# The instance DB is reachable with the instance credentials. A short
+# connect-timeout keeps the wait loop responsive: against a down/unresolvable
+# host the mysql client would otherwise block on DNS/TCP for ~30s per attempt.
+db_reachable() {
+    mysql --connect-timeout=3 \
+          --user="koha_${KOHA_INSTANCE}" \
+          --password="${DB_PASSWORD}" \
+          --host="${DB_SERVER}" \
+          "koha_${KOHA_INSTANCE}" \
+          -N -B -e "SELECT 1;" > /dev/null 2>&1
+}
+
+# The Koha web installer has completed: the `Version` syspref is set. Implies
+# the schema (incl. systempreferences) exists.
+db_schema_installed() {
+    local v
+    v=$(mysql --connect-timeout=3 \
+              --user="koha_${KOHA_INSTANCE}" \
+              --password="${DB_PASSWORD}" \
+              --host="${DB_SERVER}" \
+              "koha_${KOHA_INSTANCE}" \
+              -N -B -e \
+              "SELECT value FROM systempreferences WHERE variable='Version';" \
+              2>/dev/null) || return 1
+    [ -n "${v}" ]
+}
+
+# Block until the instance DB is reachable AND the web installer has completed.
+# Distinguishes "DB unreachable" (infra) from "not installed yet" (operator must
+# run the wizard) in the logs, and only prints each state once (plus a periodic
+# heartbeat) so `docker logs` stays readable.
+wait_for_db_installed() {
+    local waited=0 last_state=""
+    while true; do
+        local state
+        if ! db_reachable; then
+            state="db_unreachable"
+        elif ! db_schema_installed; then
+            state="not_installed"
+        else
+            break
+        fi
+
+        if [ "${state}" != "${last_state}" ]; then
+            case "${state}" in
+                db_unreachable)
+                    log "Database for ${KOHA_INSTANCE} is not reachable yet; waiting before starting role '${ROLE:-?}' (check the db service / credentials if this persists)." ;;
+                not_installed)
+                    log "Instance ${KOHA_INSTANCE} is reachable but not installed yet (Koha web installer not completed)."
+                    log "Waiting before starting role '${ROLE:-?}'. Complete the web installer via the staff interface." ;;
+            esac
+            last_state="${state}"
+        fi
+
+        sleep 10
+        waited=$((waited + 10))
+        if [ $((waited % 60)) -eq 0 ]; then
+            log "Still waiting for ${KOHA_INSTANCE} (${state}, ${waited}s elapsed)..."
+        fi
+    done
+    log "Instance ${KOHA_INSTANCE} DB is reachable and installed; continuing startup of role '${ROLE:-?}'."
+}
+
 ensure_koha_user() {
     local username="${KOHA_INSTANCE}-koha"
     if ! getent passwd "${username}" > /dev/null; then
@@ -185,7 +289,7 @@ ensure_koha_user() {
 # entry locally from the environment.
 write_koha_local_config() {
     envsubst < ./templates/koha-sites.conf > /etc/koha/koha-sites.conf
-    echo -n "${KOHA_INSTANCE}:koha_${KOHA_INSTANCE}:${MYSQL_PASSWORD}:koha_${KOHA_INSTANCE}:${MYSQL_SERVER}" \
+    echo -n "${KOHA_INSTANCE}:koha_${KOHA_INSTANCE}:${DB_PASSWORD}:koha_${KOHA_INSTANCE}:${DB_SERVER}" \
         > /etc/koha/passwd
 }
 
@@ -215,16 +319,16 @@ role_init() {
     # Create the database/user if needed
     if ! is_instance "${KOHA_INSTANCE}" || [ ! -f "/etc/koha/sites/${KOHA_INSTANCE}/koha_conf.xml" ]; then
         log "Creating instance ${KOHA_INSTANCE}"
-        if ! mysql --user="${MYSQL_ROOT_USER}" --password="${MYSQL_ROOT_PASSWORD}" --host="${MYSQL_SERVER}" "koha_${KOHA_INSTANCE}" -e "select 1" > /dev/null 2>&1; then
+        if ! mysql --user="${DB_ROOT_USER}" --password="${DB_ROOT_PASSWORD}" --host="${DB_SERVER}" "koha_${KOHA_INSTANCE}" -e "select 1" > /dev/null 2>&1; then
             log "Creating database koha_${KOHA_INSTANCE}"
-            mysql --user="${MYSQL_ROOT_USER}" --password="${MYSQL_ROOT_PASSWORD}" --host="${MYSQL_SERVER}" \
+            mysql --user="${DB_ROOT_USER}" --password="${DB_ROOT_PASSWORD}" --host="${DB_SERVER}" \
                 -e "CREATE DATABASE \`koha_${KOHA_INSTANCE}\`;"
         fi
 
-        if ! mysql --user="koha_${KOHA_INSTANCE}" --password="${MYSQL_PASSWORD}" --host="${MYSQL_SERVER}" "koha_${KOHA_INSTANCE}" -e "select 1" > /dev/null 2>&1; then
+        if ! mysql --user="koha_${KOHA_INSTANCE}" --password="${DB_PASSWORD}" --host="${DB_SERVER}" "koha_${KOHA_INSTANCE}" -e "select 1" > /dev/null 2>&1; then
             log "Creating user koha_${KOHA_INSTANCE}"
-            mysql --user="${MYSQL_ROOT_USER}" --password="${MYSQL_ROOT_PASSWORD}" --host="${MYSQL_SERVER}" mysql <<EOF
-CREATE USER \`koha_${KOHA_INSTANCE}\`@'%' IDENTIFIED BY '${MYSQL_PASSWORD}';
+            mysql --user="${DB_ROOT_USER}" --password="${DB_ROOT_PASSWORD}" --host="${DB_SERVER}" mysql <<EOF
+CREATE USER \`koha_${KOHA_INSTANCE}\`@'%' IDENTIFIED BY '${DB_PASSWORD}';
 GRANT ALL PRIVILEGES ON \`koha_${KOHA_INSTANCE}\`.* TO \`koha_${KOHA_INSTANCE}\`@'%';
 FLUSH PRIVILEGES;
 EOF
@@ -322,6 +426,7 @@ role_plack() {
 
 role_zebra() {
     prepare_runtime
+    wait_for_db_installed
     log "Starting Zebra server for ${KOHA_INSTANCE} (as ${KOHA_INSTANCE}-koha)"
     exec koha-shell "${KOHA_INSTANCE}" -c \
         "/usr/bin/zebrasrv -v 1 -f ${KOHA_CONF}"
@@ -329,6 +434,7 @@ role_zebra() {
 
 role_zebra_indexer() {
     prepare_runtime
+    wait_for_db_installed
     log "Starting Zebra indexer for ${KOHA_INSTANCE} (as ${KOHA_INSTANCE}-koha)"
     exec koha-shell "${KOHA_INSTANCE}" -c \
         "/usr/bin/perl /usr/share/koha/bin/migration_tools/rebuild_zebra.pl -daemon -sleep 5"
@@ -336,6 +442,7 @@ role_zebra_indexer() {
 
 role_worker() {
     prepare_runtime
+    wait_for_db_installed
     log "Starting background jobs worker (queue=${WORKER_QUEUE}, max-processes=${WORKER_MAX_PROCESSES})"
     exec koha-shell "${KOHA_INSTANCE}" -c \
         "/usr/share/koha/bin/workers/background_jobs_worker.pl --queue ${WORKER_QUEUE} --max-processes ${WORKER_MAX_PROCESSES}"
@@ -343,6 +450,7 @@ role_worker() {
 
 role_es_indexer() {
     prepare_runtime
+    wait_for_db_installed
     log "Starting Elasticsearch indexer daemon for ${KOHA_INSTANCE}"
     exec koha-shell "${KOHA_INSTANCE}" -c \
         "/usr/share/koha/bin/workers/es_indexer_daemon.pl"
@@ -372,6 +480,7 @@ role_cron() {
 
 role_sip() {
     prepare_runtime
+    wait_for_db_installed
     generate_sip_config
     log "Starting SIP2 server for ${KOHA_INSTANCE}"
     exec koha-shell "${KOHA_INSTANCE}" -c \
@@ -380,6 +489,7 @@ role_sip() {
 
 role_z3950() {
     prepare_runtime
+    wait_for_db_installed
     koha-z3950-responder --enable "${KOHA_INSTANCE}" || true
     log "Starting Z39.50 responder for ${KOHA_INSTANCE} (as ${KOHA_INSTANCE}-koha)"
     exec koha-shell "${KOHA_INSTANCE}" -c \

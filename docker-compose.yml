@@ -46,6 +46,14 @@ services:
         restart: always
         env_file:
             - .env
+        # Backend boundary: our config is backend-agnostic (DB_*). Map those to
+        # the image's own native variables here, so swapping the DB image only
+        # requires changing this block -- not the whole stack's env contract.
+        environment:
+            MARIADB_ROOT_PASSWORD: "${DB_ROOT_PASSWORD:-password}"
+            MARIADB_DATABASE: "${DB_NAME:-koha_${KOHA_INSTANCE}}"
+            MARIADB_USER: "${DB_USER:-koha_${KOHA_INSTANCE}}"
+            MARIADB_PASSWORD: "${DB_PASSWORD:-password}"
         volumes:
             - ${DB_VOLUME:-db-data}:/var/lib/mysql:delegated
         networks:
@@ -53,7 +61,7 @@ services:
         healthcheck:
             # MariaDB 11.x ships the `mariadb` client; the legacy `mysql` symlink
             # may be absent, so prefer `mariadb` and fall back to `mysql`.
-            test: ["CMD-SHELL", "mariadb --user=${MYSQL_USER} --password=${MYSQL_PASSWORD} --host=${MYSQL_SERVER} koha_${KOHA_INSTANCE} -e 'select 1' || mysql --user=${MYSQL_USER} --password=${MYSQL_PASSWORD} --host=${MYSQL_SERVER} koha_${KOHA_INSTANCE} -e 'select 1'"]
+            test: ["CMD-SHELL", "mariadb --user=${DB_USER:-root} --password=${DB_PASSWORD} --host=${DB_SERVER:-db} koha_${KOHA_INSTANCE} -e 'select 1' || mysql --user=${DB_USER:-root} --password=${DB_PASSWORD} --host=${DB_SERVER:-db} koha_${KOHA_INSTANCE} -e 'select 1'"]
             interval: 10s
             start_period: "2m"
             start_interval: "2s"
