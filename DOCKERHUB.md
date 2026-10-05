@@ -121,6 +121,7 @@ Configuration is entirely environment-variable driven. Common variables:
 | `KOHA_LANGS`                      | (none)                 | Extra languages to install (e.g. `es-ES fr-FR`)     |
 | `OVERRIDE_SYSPREF_SearchEngine`   | `Elasticsearch`        | Search backend (`Elasticsearch` or `Zebra`)         |
 | `ELASTICSEARCH_SERVER`            | `es:9200`              | Elasticsearch host:port written into `koha-conf.xml`|
+| `TIMEZONE`                        | (none)                 | Timezone written into `koha-conf.xml` (e.g. `America/New_York`); empty = Koha default |
 | `DB_SERVER`                       | `db`                   | Database host (backend-agnostic)                    |
 | `DB_NAME`                         | `koha_kohadev`         | Database name                                       |
 | `DB_USER` / `DB_PASSWORD`         | `koha_kohadev` / ...   | Database credentials                                |

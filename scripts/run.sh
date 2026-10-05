@@ -137,6 +137,13 @@ export KOHA_ES_NAME=${KOHA_ES_NAME:-es}
 # Elasticsearch server written into koha-conf.xml. Defaults to the bundled `es`
 # service, but can be pointed at an external cluster (host:port).
 export ELASTICSEARCH_SERVER=${ELASTICSEARCH_SERVER:-${KOHA_ES_NAME}:9200}
+# Timezone written into koha-conf.xml by koha-create (--timezone). Olson name,
+# e.g. "America/Argentina/Cordoba". Empty keeps Koha's default ("local"). Not
+# exported into the process environment on purpose: koha-conf.xml is the single
+# source of truth, and Koha treats $ENV{TZ} as the "wrong place" (about.pl
+# flags it, like the memcached ENV case). It is only read in the init role's
+# koha-create call. See issue #36.
+TIMEZONE=${TIMEZONE:-}
 export PLACK_MAX_REQUESTS=${PLACK_MAX_REQUESTS:-50}
 export PLACK_WORKERS=${PLACK_WORKERS:-2}
 # Worker tuning
@@ -409,7 +416,16 @@ EOF
         # Point the generated koha-conf.xml at the configured Elasticsearch
         # server (defaults to the bundled `es` service; override with
         # ELASTICSEARCH_SERVER for an external cluster).
-        koha-create --use-db --elasticsearch-server "${ELASTICSEARCH_SERVER}" "${KOHA_INSTANCE}" || true
+        #
+        # Pass TIMEZONE explicitly (--timezone) only when set, so koha-create
+        # writes it into koha-conf.xml. Empty = keep Koha's default ("local").
+        tz_opt=""
+        if [ -n "${TIMEZONE}" ]; then
+            log "Setting instance timezone to ${TIMEZONE}"
+            tz_opt="--timezone ${TIMEZONE}"
+        fi
+        # shellcheck disable=SC2086  # tz_opt is an intentional word-split arg pair
+        koha-create --use-db --elasticsearch-server "${ELASTICSEARCH_SERVER}" ${tz_opt} "${KOHA_INSTANCE}" || true
     else
         log "Ensuring directory structure"
         koha-create-dirs "${KOHA_INSTANCE}"
