@@ -91,7 +91,7 @@ LOGO
     Instance     : ${KOHA_INSTANCE}
     Role         : ${role}
     Search engine: ${search_engine} (configured)
-    ("koha" is Māori for "gift" / "donation")
+    ("koha" is Māori for "gift")
     ------------------------------------------------------------
 BANNER
 }
@@ -293,6 +293,62 @@ write_koha_local_config() {
         > /etc/koha/passwd
 }
 
+# Install/remove Koha UI translations to match KOHA_LANGS (space-separated list
+# of locale codes, e.g. "es-ES fr-FR"; empty means keep only the always-present
+# `en`).
+#
+# IMPORTANT: koha-translate installs the compiled templates under the *package*
+# path (/usr/share/koha/.../opac-tmpl, .../intranet-tmpl), which is NOT on a
+# shared volume. The init container therefore cannot install languages "once"
+# for everyone -- its /usr/share/koha is thrown away when it exits, so init
+# does not run this at all. The UI is rendered by the plack container from its
+# own image copy of those paths, so the language install must run *there* for
+# the OPAC/staff language selector to show anything.
+#
+# Best-effort throughout: koha-translate runs under its own `set -e` and `die`s
+# on any error, and `-i` even reaches into the instance DB via flush_cache. We
+# are under `set -euo pipefail`, so an *unguarded* `$(koha-translate ...)`
+# substitution would abort the caller with no clear message. Every call is
+# guarded; `en` is always present, so at worst extra localisation is skipped.
+manage_languages() {
+    # $1 = code; succeeds if $1 is exactly one of the KOHA_LANGS tokens.
+    # Match codes exactly: a substring/word match would treat `es` as matching
+    # `es-ES` (the hyphen is a word boundary), so use exact token comparison.
+    lang_requested() {
+        case " ${KOHA_LANGS:-} " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+    }
+
+    local installed available
+    installed=$(koha-translate -l 2>/dev/null || true)
+    available=$(koha-translate -l -a 2>/dev/null || true)
+
+    if [ -z "${available}" ]; then
+        log "WARNING: could not read available languages from koha-translate; skipping language management."
+        return 0
+    fi
+
+    # Remove any installed language that is no longer requested (keep `en`).
+    for i in ${installed}; do
+        if [ "$i" != "en" ] && ! lang_requested "$i"; then
+            log "Removing language $i"
+            koha-translate -r "$i" || log "WARNING: failed to remove language '$i'; continuing"
+        fi
+    done
+
+    # Install any requested language that is valid and not already present.
+    for i in ${KOHA_LANGS:-}; do
+        if echo "${installed}" | grep -Fxq "$i"; then
+            continue
+        fi
+        if ! echo "${available}" | grep -Fxq "$i"; then
+            log "WARNING: language '$i' is not a valid Koha language code (expected e.g. es-ES); skipping. Available: $(echo ${available} | tr '\n' ' ')"
+            continue
+        fi
+        log "Installing language $i"
+        koha-translate -i "$i" || log "WARNING: failed to install language '$i'; continuing"
+    done
+}
+
 # Shared startup for instance-backed roles: wait for the instance to exist and
 # become healthy, ensure the instance user is present, and (re)create the
 # per-instance directory tree. koha-create-dirs is idempotent and, importantly,
@@ -361,38 +417,11 @@ EOF
     # keeps this sourced from Koha's own tooling.
     koha-create-dirs "${KOHA_INSTANCE}" || true
 
-    # Languages. KOHA_LANGS is a space-separated list of Koha locale codes
-    # (e.g. "es-ES fr-FR"); empty means keep only the always-present `en`.
-    # Match codes exactly: a substring/word match would treat `es` as matching
-    # `es-ES` (the hyphen is a word boundary), so use exact token comparison.
-    lang_requested() {
-        # $1 = code; succeeds if $1 is exactly one of the KOHA_LANGS tokens.
-        case " ${KOHA_LANGS:-} " in *" $1 "*) return 0 ;; *) return 1 ;; esac
-    }
-    for i in $(koha-translate -l); do
-        if ! lang_requested "$i"; then
-            [ "$i" != "en" ] && { log "Removing language $i"; koha-translate -r "$i" || log "WARNING: failed to remove language '$i'; continuing"; }
-        fi
-    done
-    if [ -n "${KOHA_LANGS:-}" ]; then
-        local installed available
-        installed=$(koha-translate -l)
-        available=$(koha-translate -l -a)
-        for i in ${KOHA_LANGS}; do
-            if echo "${installed}" | grep -Fxq "$i"; then
-                continue
-            fi
-            if ! echo "${available}" | grep -Fxq "$i"; then
-                log "WARNING: language '$i' is not a valid Koha language code (expected e.g. es-ES); skipping. Available: $(echo ${available} | tr '\n' ' ')"
-                continue
-            fi
-            log "Installing language $i"
-            # Best effort: a failed extra-language install must not abort init
-            # (set -e is on) and block every runtime service. `en` is always
-            # present, so a missing translation only degrades localisation.
-            koha-translate -i "$i" || log "WARNING: failed to install language '$i'; continuing"
-        done
-    fi
+    # NB: translations are intentionally NOT installed here. koha-translate
+    # writes compiled templates under the package path (/usr/share/koha/...),
+    # which is not on a shared volume, so anything init installs is thrown away
+    # when it exits. Languages are installed by the role that actually renders
+    # the UI from those templates -- see role_plack / manage_languages().
 
     # If using Elasticsearch, kick a rebuild once (best effort)
     if [ "${OVERRIDE_SYSPREF_SearchEngine:-}" = "Elasticsearch" ]; then
@@ -413,6 +442,11 @@ EOF
 # ---------------------------------------------------------------------------
 role_plack() {
     prepare_runtime
+    # The OPAC/staff UI is rendered here, from this container's own copy of the
+    # package template tree (/usr/share/koha/.../*-tmpl), which is not shared
+    # with the init container. Install the requested languages locally so the
+    # language selector actually offers them. Best-effort (see manage_languages).
+    manage_languages
     log "Starting Plack (starman) for ${KOHA_INSTANCE}"
     exec /usr/bin/starman -M FindBin \
         --max-requests "${PLACK_MAX_REQUESTS}" \
