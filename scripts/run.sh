@@ -102,8 +102,16 @@ BANNER
 export KOHA_INSTANCE=${KOHA_INSTANCE:-kohadev}
 export KOHA_INTRANET_PORT=${KOHA_INTRANET_PORT:-8081}
 export KOHA_OPAC_PORT=${KOHA_OPAC_PORT:-8080}
-export USE_MEMCACHED=${USE_MEMCACHED:-yes}
-export MEMCACHED_SERVERS=${MEMCACHED_SERVERS:-memcached:11211}
+# Memcached config. These are deliberately NOT exported into the process
+# environment: Koha (Koha/Cache.pm) reads $ENV{MEMCACHED_SERVERS} /
+# $ENV{MEMCACHED_NAMESPACE} with precedence over koha-conf.xml, which makes
+# about.pl warn that the config is read from "ENV and koha-conf.xml". The
+# authoritative place is koha-conf.xml, populated by koha-create via the
+# generated koha-sites.conf. We only need these values for that envsubst
+# render (write_koha_local_config), so keep them as plain shell vars and
+# export them inline for that single command. See issue #35.
+USE_MEMCACHED=${USE_MEMCACHED:-yes}
+MEMCACHED_SERVERS=${MEMCACHED_SERVERS:-memcached:11211}
 
 # ---------------------------------------------------------------------------
 # Database configuration (backend-agnostic).
@@ -288,7 +296,12 @@ ensure_koha_user() {
 # needs koha-create/koha-plack must (re)generate koha-sites.conf and the passwd
 # entry locally from the environment.
 write_koha_local_config() {
-    envsubst < ./templates/koha-sites.conf > /etc/koha/koha-sites.conf
+    # Export the memcached vars for this envsubst only (they are intentionally
+    # not in the global environment -- see the MEMCACHED_* definitions above and
+    # issue #35). koha-create then writes them into koha-conf.xml, the single
+    # authoritative source, so Koha never reads them from %ENV at runtime.
+    USE_MEMCACHED="${USE_MEMCACHED}" MEMCACHED_SERVERS="${MEMCACHED_SERVERS}" \
+        envsubst < ./templates/koha-sites.conf > /etc/koha/koha-sites.conf
     echo -n "${KOHA_INSTANCE}:koha_${KOHA_INSTANCE}:${DB_PASSWORD}:koha_${KOHA_INSTANCE}:${DB_SERVER}" \
         > /etc/koha/passwd
 }
