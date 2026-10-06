@@ -528,7 +528,9 @@ EOF
     # enabling Plack and the site here makes them available to the apache role.
     # Keeping generation in koha-create means the vhost stays sourced from Koha's
     # own apache-site.conf.in, with no copy maintained in koha-docker.
-    koha-plack --enable "${KOHA_INSTANCE}" || die "Failed to enable Plack for ${KOHA_INSTANCE}"
+    # koha-plack --enable returns 1 when Plack is already enabled on both OPAC
+    # and Intranet, which is the expected state on a re-run. Tolerate it.
+    koha-plack --enable "${KOHA_INSTANCE}" || true
     a2enmod proxy proxy_http > /dev/null 2>&1 || true
     a2ensite "${KOHA_INSTANCE}" > /dev/null 2>&1 || a2ensite "${KOHA_INSTANCE}.conf" > /dev/null 2>&1 || true
     a2dissite 000-default > /dev/null 2>&1 || true
