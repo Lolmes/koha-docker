@@ -475,6 +475,12 @@ role_init() {
 
     write_koha_local_config
 
+    # The instance user is needed by koha-create-dirs (both branches below).
+    # On a fresh create koha-create produces it; on a re-run the init
+    # container is ephemeral and the user only exists in /etc/passwd on the
+    # host, so ensure it here.
+    ensure_koha_user
+
     # Do not run any SQL until the database server actually answers. Without
     # this, a not-yet-ready server makes the "does the instance DB exist?"
     # probe below fail and we would wrongly try to create it.
