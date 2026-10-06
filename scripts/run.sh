@@ -286,6 +286,48 @@ db_schema_installed() {
     [ -n "${v}" ]
 }
 
+# Marker for one-shot post-install syspref overrides. Lives on the shared
+# instance volume so every role/container sees the same file.
+SYSPREFS_APPLIED_MARKER="/var/lib/koha/${KOHA_INSTANCE}-sysprefs-applied"
+
+# Apply environment-driven system preference overrides to the DB. Runs once
+# after the web installer completes (gated by a marker so restarts and
+# additional roles do not re-clobber later manual changes).
+#
+# Current overrides:
+#   SEARCH_ENGINE -> SearchEngine  (Elasticsearch | Zebra)
+#   JobsNotificationMethod -> 'polling' (temporary: Koha ships STOMP as default
+#       until bug 42077 is pushed and backported; drop this line once every
+#       maintained release defaults to polling in sysprefs.sql)
+apply_post_install_sysprefs() {
+    [ -f "${SYSPREFS_APPLIED_MARKER}" ] && return 0
+
+    log "Applying post-install system preference overrides for ${KOHA_INSTANCE}"
+
+    local mysql_cmd="mysql --connect-timeout=3 \
+        --user=koha_${KOHA_INSTANCE} \
+        --password=${DB_PASSWORD} \
+        --host=${DB_SERVER} \
+        koha_${KOHA_INSTANCE}"
+
+    # SearchEngine: match the configured SEARCH_ENGINE (default: Elasticsearch).
+    local engine="${SEARCH_ENGINE:-Elasticsearch}"
+    ${mysql_cmd} -e \
+        "UPDATE systempreferences SET value='${engine}' WHERE variable='SearchEngine';" \
+        && log "SearchEngine set to '${engine}'" \
+        || log "WARNING: failed to set SearchEngine; continuing"
+
+    # JobsNotificationMethod: force polling. RabbitMQ is not part of this stack
+    # and Koha defaults to STOMP until bug 42077 lands in all maintained
+    # releases. Remove this override once sysprefs.sql ships 'polling'.
+    ${mysql_cmd} -e \
+        "UPDATE systempreferences SET value='polling' WHERE variable='JobsNotificationMethod';" \
+        && log "JobsNotificationMethod set to 'polling'" \
+        || log "WARNING: failed to set JobsNotificationMethod; continuing"
+
+    touch "${SYSPREFS_APPLIED_MARKER}"
+}
+
 # Block until the instance DB is reachable AND the web installer has completed.
 # Distinguishes "DB unreachable" (infra) from "not installed yet" (operator must
 # run the wizard) in the logs, and only prints each state once (plus a periodic
@@ -319,6 +361,7 @@ wait_for_db_installed() {
             log "Still waiting for ${KOHA_INSTANCE} (${state}, ${waited}s elapsed)..."
         fi
     done
+    apply_post_install_sysprefs
     log "Instance ${KOHA_INSTANCE} DB is reachable and installed; continuing startup of role '${ROLE:-?}'."
 }
 
