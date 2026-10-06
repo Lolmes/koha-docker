@@ -40,6 +40,7 @@ set -euo pipefail
 ts() { date -Ins; }
 log() { echo "$(ts) $*"; }
 logerr() { echo "$(ts) $*" >&2; }
+die() { logerr "FATAL: $*"; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Boot banner: ASCII-art Koha logo + key runtime facts. Printed once per
@@ -432,12 +433,13 @@ role_init() {
         if ! mysql --user="${DB_ROOT_USER}" --password="${DB_ROOT_PASSWORD}" --host="${DB_SERVER}" "koha_${KOHA_INSTANCE}" -e "select 1" > /dev/null 2>&1; then
             log "Creating database koha_${KOHA_INSTANCE}"
             mysql --user="${DB_ROOT_USER}" --password="${DB_ROOT_PASSWORD}" --host="${DB_SERVER}" \
-                -e "CREATE DATABASE \`koha_${KOHA_INSTANCE}\`;"
+                -e "CREATE DATABASE \`koha_${KOHA_INSTANCE}\`;" \
+                || die "Failed to create database koha_${KOHA_INSTANCE}"
         fi
 
         if ! mysql --user="koha_${KOHA_INSTANCE}" --password="${DB_PASSWORD}" --host="${DB_SERVER}" "koha_${KOHA_INSTANCE}" -e "select 1" > /dev/null 2>&1; then
             log "Creating user koha_${KOHA_INSTANCE}"
-            mysql --user="${DB_ROOT_USER}" --password="${DB_ROOT_PASSWORD}" --host="${DB_SERVER}" mysql <<EOF
+            mysql --user="${DB_ROOT_USER}" --password="${DB_ROOT_PASSWORD}" --host="${DB_SERVER}" mysql <<EOF || die "Failed to create user koha_${KOHA_INSTANCE}"
 CREATE USER \`koha_${KOHA_INSTANCE}\`@'%' IDENTIFIED BY '${DB_PASSWORD}';
 GRANT ALL PRIVILEGES ON \`koha_${KOHA_INSTANCE}\`.* TO \`koha_${KOHA_INSTANCE}\`@'%';
 FLUSH PRIVILEGES;
@@ -459,10 +461,13 @@ EOF
             tz_opt="--timezone ${TIMEZONE}"
         fi
         # shellcheck disable=SC2086  # tz_opt is an intentional word-split arg pair
-        koha-create --use-db --elasticsearch-server "${ELASTICSEARCH_SERVER}" ${tz_opt} "${KOHA_INSTANCE}" || true
+        koha-create --use-db --elasticsearch-server "${ELASTICSEARCH_SERVER}" ${tz_opt} "${KOHA_INSTANCE}" \
+            || die "koha-create failed for instance ${KOHA_INSTANCE}"
+        [ -f "${KOHA_CONF}" ] \
+            || die "koha-create did not produce ${KOHA_CONF}"
     else
         log "Ensuring directory structure"
-        koha-create-dirs "${KOHA_INSTANCE}"
+        koha-create-dirs "${KOHA_INSTANCE}" || die "koha-create-dirs failed for ${KOHA_INSTANCE}"
     fi
 
     # koha-create writes the Apache vhost (/etc/apache2/sites-available) and the
@@ -470,7 +475,7 @@ EOF
     # enabling Plack and the site here makes them available to the apache role.
     # Keeping generation in koha-create means the vhost stays sourced from Koha's
     # own apache-site.conf.in, with no copy maintained in koha-docker.
-    koha-plack --enable "${KOHA_INSTANCE}" || true
+    koha-plack --enable "${KOHA_INSTANCE}" || die "Failed to enable Plack for ${KOHA_INSTANCE}"
     a2enmod proxy proxy_http > /dev/null 2>&1 || true
     a2ensite "${KOHA_INSTANCE}" > /dev/null 2>&1 || a2ensite "${KOHA_INSTANCE}.conf" > /dev/null 2>&1 || true
     a2dissite 000-default > /dev/null 2>&1 || true
@@ -478,7 +483,7 @@ EOF
     # Ensure the per-instance directory tree (cache, logs, ...) exists on the
     # shared volumes with correct ownership. koha-create-dirs is idempotent and
     # keeps this sourced from Koha's own tooling.
-    koha-create-dirs "${KOHA_INSTANCE}" || true
+    koha-create-dirs "${KOHA_INSTANCE}" || die "koha-create-dirs failed for ${KOHA_INSTANCE}"
 
     # NB: translations are intentionally NOT installed here. koha-translate
     # writes compiled templates under the package path (/usr/share/koha/...),
