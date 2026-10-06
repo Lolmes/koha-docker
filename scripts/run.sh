@@ -501,12 +501,6 @@ EOF
     # when it exits. Languages are installed by the role that actually renders
     # the UI from those templates -- see role_plack / manage_languages().
 
-    # If using Elasticsearch, kick a rebuild once (best effort)
-    if [ "${OVERRIDE_SYSPREF_SearchEngine:-}" = "Elasticsearch" ]; then
-        log "Rebuilding Elasticsearch indices (best effort)"
-        koha-elasticsearch --rebuild -p "$(grep -c ^processor /proc/cpuinfo)" "${KOHA_INSTANCE}" || true
-    fi
-
     # Make sure no init.d/packaged daemons are lingering (we run them ourselves)
     koha-indexer --stop "${KOHA_INSTANCE}" 2>/dev/null || true
     koha-zebra --stop "${KOHA_INSTANCE}" 2>/dev/null || true

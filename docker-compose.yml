@@ -68,6 +68,7 @@ services:
 
     es:
         image: koha/elasticsearch-icu:9
+        profiles: ["es"]
         environment:
             - cluster.name=docker-cluster
             - discovery.type=single-node
@@ -121,8 +122,6 @@ services:
             db:
                 condition: service_healthy
             memcached:
-                condition: service_healthy
-            es:
                 condition: service_healthy
 
     # Plack/Starman application server (the OPAC/staff backend)
