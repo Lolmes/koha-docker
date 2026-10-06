@@ -393,7 +393,7 @@ role_init() {
     write_koha_local_config
 
     # Create the database/user if needed
-    if ! is_instance "${KOHA_INSTANCE}" || [ ! -f "/etc/koha/sites/${KOHA_INSTANCE}/koha_conf.xml" ]; then
+    if ! is_instance "${KOHA_INSTANCE}" || [ ! -f "${KOHA_CONF}" ]; then
         log "Creating instance ${KOHA_INSTANCE}"
         if ! mysql --user="${DB_ROOT_USER}" --password="${DB_ROOT_PASSWORD}" --host="${DB_SERVER}" "koha_${KOHA_INSTANCE}" -e "select 1" > /dev/null 2>&1; then
             log "Creating database koha_${KOHA_INSTANCE}"
@@ -411,7 +411,7 @@ EOF
         fi
     fi
 
-    if ! is_instance "${KOHA_INSTANCE}" || [ ! -f "/etc/koha/sites/${KOHA_INSTANCE}/koha_conf.xml" ]; then
+    if ! is_instance "${KOHA_INSTANCE}" || [ ! -f "${KOHA_CONF}" ]; then
         log "Executing koha-create for instance ${KOHA_INSTANCE}"
         # Point the generated koha-conf.xml at the configured Elasticsearch
         # server (defaults to the bundled `es` service; override with
