@@ -155,10 +155,14 @@ export KOHA_CONF="/etc/koha/sites/${KOHA_INSTANCE}/koha-conf.xml"
 export PERL5LIB=${PERL5LIB:-/usr/share/koha/lib}
 export KOHA_HOME=${KOHA_HOME:-/usr/share/koha}
 
-# Health marker lives on the shared instance volume (/var/lib/koha) so that the
-# one-shot `init` container and the runtime role containers all see the same
-# file. (A file under / would be private to each container.)
-export HEALTHY_MARKER=${HEALTHY_MARKER:-/var/lib/koha/${KOHA_INSTANCE}-healthy}
+# Bootstrap-complete marker: lives on the shared instance volume
+# (/var/lib/koha) so that the one-shot `init` container and the runtime role
+# containers all see the same file. (A file under / would be private to each
+# container.) It means "init finished successfully", NOT "the instance is
+# healthy / the Koha schema is installed" -- runtime roles additionally gate on
+# the Version syspref via wait_for_db_installed. HEALTHY_MARKER is accepted as
+# an alternate override of the marker path.
+export BOOTSTRAP_COMPLETE=${BOOTSTRAP_COMPLETE:-${HEALTHY_MARKER:-/var/lib/koha/${KOHA_INSTANCE}-bootstrapped}}
 
 if [ ! -f "/usr/share/koha/bin/koha-functions.sh" ]; then
     logerr "koha-functions.sh should be present"
@@ -193,9 +197,9 @@ wait_for_instance() {
     done
 }
 
-wait_for_healthy() {
-    while [ ! -f "${HEALTHY_MARKER}" ]; do
-        log "Waiting for instance ${KOHA_INSTANCE} to become healthy..."
+wait_for_bootstrap() {
+    while [ ! -f "${BOOTSTRAP_COMPLETE}" ]; do
+        log "Waiting for instance ${KOHA_INSTANCE} bootstrap to complete..."
         sleep 5
     done
 }
@@ -400,22 +404,28 @@ manage_languages() {
 }
 
 # Shared startup for instance-backed roles: wait for the instance to exist and
-# become healthy, ensure the instance user is present, and (re)create the
-# per-instance directory tree. koha-create-dirs is idempotent and, importantly,
-# recreates the /var/lock and /var/run trees, which live on tmpfs (/run) and so
-# do not survive from the init container into the runtime ones.
+# for init to have completed bootstrap, ensure the instance user is present, and
+# (re)create the per-instance directory tree. koha-create-dirs is idempotent
+# and, importantly, recreates the /var/lock and /var/run trees, which live on
+# tmpfs (/run) and so do not survive from the init container into the runtime ones.
 prepare_runtime() {
     wait_for_instance
-    wait_for_healthy
+    wait_for_bootstrap
     ensure_koha_user
     koha-create-dirs "${KOHA_INSTANCE}" || true
 }
 
 # ---------------------------------------------------------------------------
-# init role: one-time instance bootstrap. Idempotent. Writes /healthy on exit.
+# init role: one-time instance bootstrap. Idempotent. Writes the
+# bootstrap-complete marker only after all essential steps have succeeded.
 # ---------------------------------------------------------------------------
 role_init() {
     log "Initialising koha instance ${KOHA_INSTANCE}"
+
+    # Clear any stale marker from a previous (possibly failed) attempt, so the
+    # marker only ever reflects THIS run's success. set -e aborts the role on a
+    # genuine failure before we reach the touch at the end.
+    rm -f "${BOOTSTRAP_COMPLETE}"
 
     [ -d "${KOHA_LIB_SHARE}" ] && [ ! "$(ls -A "${KOHA_LIB_SHARE}")" ] \
         && cp -r /usr/share/koha/lib/* "${KOHA_LIB_SHARE}"
@@ -501,7 +511,9 @@ EOF
     koha-indexer --stop "${KOHA_INSTANCE}" 2>/dev/null || true
     koha-zebra --stop "${KOHA_INSTANCE}" 2>/dev/null || true
 
-    touch "${HEALTHY_MARKER}"
+    # All essential steps above succeeded (set -e would have aborted the role
+    # otherwise), so record bootstrap completion for the runtime roles to gate on.
+    touch "${BOOTSTRAP_COMPLETE}"
     log "Instance ${KOHA_INSTANCE} initialised."
 }
 

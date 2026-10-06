@@ -31,10 +31,11 @@ streaming straight to `docker logs`.
 | `z3950`         | Z39.50 / SRU responder                    | instance user |
 
 The `init` service is a one-shot: it creates the instance (database,
-`koha-create`, languages), writes a shared health marker
-(`/var/lib/koha/<instance>-healthy`) and exits. Every runtime service waits for
-`init` to complete successfully (`depends_on: service_completed_successfully`)
-before starting, so instance creation never races across containers.
+`koha-create`, languages), writes a shared bootstrap-complete marker
+(`/var/lib/koha/<instance>-bootstrapped`) and exits. Every runtime service
+waits for `init` to complete successfully (`depends_on:
+service_completed_successfully`) before starting, so instance creation never
+races across containers.
 
 Only `init` and `apache` run as root (they need to create users/DB or use
 mpm-itk). Every other role runs as the instance user `<instance>-koha`: `plack`
