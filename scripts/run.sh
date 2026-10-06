@@ -61,7 +61,7 @@ print_banner() {
     [ -n "${os_name:-}" ] || os_name="unknown"
 
     arch=$(dpkg --print-architecture 2>/dev/null || uname -m 2>/dev/null || echo "unknown")
-    search_engine="${OVERRIDE_SYSPREF_SearchEngine:-Zebra}"
+    search_engine="${SEARCH_ENGINE:-Zebra}"
 
     log "Booting Koha container"
     # Logo raster printed via a single-quoted heredoc so none of the

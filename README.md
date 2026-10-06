@@ -51,7 +51,7 @@ separately by the `es-indexer` role, not by a generic worker.
 
 ### Search engine
 
-Pick the backend that matches `OVERRIDE_SYSPREF_SearchEngine` using compose
+Pick the backend that matches `SEARCH_ENGINE` using compose
 profiles:
 
 * **Elasticsearch** (default): enable the `es-indexer` service — `--profile es`.

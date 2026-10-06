@@ -94,7 +94,7 @@ user `<instance>-koha`.
 
 ### Search backend
 
-Select the backend with the `OVERRIDE_SYSPREF_SearchEngine` variable and the
+Select the backend with the `SEARCH_ENGINE` variable and the
 matching Compose profile:
 
 - **Elasticsearch** (default): `--profile es` (enables `es-indexer`).
@@ -119,7 +119,7 @@ Configuration is entirely environment-variable driven. Common variables:
 | `KOHA_INTRANET_PORT`              | `8081`                 | Staff interface port exposed by the `apache` role   |
 | `KOHA_MARC_FLAVOUR`               | `marc21`               | MARC flavour (`marc21`, `unimarc`, ...)             |
 | `KOHA_LANGS`                      | (none)                 | Extra languages to install (e.g. `es-ES fr-FR`)     |
-| `OVERRIDE_SYSPREF_SearchEngine`   | `Elasticsearch`        | Search backend (`Elasticsearch` or `Zebra`)         |
+| `SEARCH_ENGINE`                   | `Elasticsearch`        | Search backend (`Elasticsearch` or `Zebra`)         |
 | `ELASTICSEARCH_SERVER`            | `es:9200`              | Elasticsearch host:port written into `koha-conf.xml`|
 | `TIMEZONE`                        | (none)                 | Timezone written into `koha-conf.xml` (e.g. `America/New_York`); empty = Koha default |
 | `DB_SERVER`                       | `db`                   | Database host (backend-agnostic)                    |
@@ -127,9 +127,6 @@ Configuration is entirely environment-variable driven. Common variables:
 | `DB_USER` / `DB_PASSWORD`         | `koha_kohadev` / ...   | Database credentials                                |
 | `DB_ROOT_USER` / `DB_ROOT_PASSWORD` | `root` / ...         | Privileged credentials used to create the instance DB |
 | `WORKER_MAX_PROCESSES`            | `1`                    | Per-worker background job concurrency               |
-
-Any Koha system preference can be seeded at instance creation with an
-`OVERRIDE_SYSPREF_<PrefName>` variable.
 
 Database configuration is **backend-agnostic**: the `DB_*` variables above are
 mapped to the database image's own native variables (`MARIADB_*` / `MYSQL_*`)
