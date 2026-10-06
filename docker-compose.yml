@@ -119,7 +119,7 @@ services:
             - kohanet
         depends_on:
             db:
-                condition: service_started
+                condition: service_healthy
             memcached:
                 condition: service_healthy
             es:

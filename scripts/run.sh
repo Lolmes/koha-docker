@@ -237,6 +237,35 @@ db_reachable() {
           -N -B -e "SELECT 1;" > /dev/null 2>&1
 }
 
+# The database SERVER answers using the privileged (root) credentials. Used by
+# the init role before the instance DB/user exist: a connection failure here is
+# "server not ready", which must not be confused with "the instance DB does not
+# exist yet" (that distinction is why the create path cannot use the mere
+# success/failure of a SELECT as its signal). Short connect-timeout keeps the
+# wait loop responsive.
+db_server_reachable() {
+    mysql --connect-timeout=3 \
+          --user="${DB_ROOT_USER}" \
+          --password="${DB_ROOT_PASSWORD}" \
+          --host="${DB_SERVER}" \
+          -N -B -e "SELECT 1;" > /dev/null 2>&1
+}
+
+# Block until the database server is reachable with the root credentials, so
+# the init role never mistakes "server still starting" for "instance DB absent".
+wait_for_db_server() {
+    local waited=0
+    while ! db_server_reachable; do
+        if [ "${waited}" -eq 0 ]; then
+            log "Waiting for the database server (${DB_SERVER}) to become reachable..."
+        elif [ $((waited % 60)) -eq 0 ]; then
+            log "Still waiting for the database server (${DB_SERVER}, ${waited}s elapsed)..."
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+}
+
 # The Koha web installer has completed: the `Version` syspref is set. Implies
 # the schema (incl. systempreferences) exists.
 db_schema_installed() {
@@ -391,6 +420,11 @@ role_init() {
         && cp -r /usr/share/koha/lib/* "${KOHA_LIB_SHARE}"
 
     write_koha_local_config
+
+    # Do not run any SQL until the database server actually answers. Without
+    # this, a not-yet-ready server makes the "does the instance DB exist?"
+    # probe below fail and we would wrongly try to create it.
+    wait_for_db_server
 
     # Create the database/user if needed
     if ! is_instance "${KOHA_INSTANCE}" || [ ! -f "${KOHA_CONF}" ]; then
